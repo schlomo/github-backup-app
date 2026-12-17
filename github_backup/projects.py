@@ -528,9 +528,7 @@ def _fetch_project_details(
         if not done["fields"]:
             conn = proj.get("fields") or {}
             fields.extend(
-                normalize_field_definition(n)
-                for n in conn.get("nodes", [])
-                if n
+                normalize_field_definition(n) for n in conn.get("nodes", []) if n
             )
             page_info = conn.get("pageInfo") or {}
             if page_info.get("hasNextPage"):
@@ -540,9 +538,7 @@ def _fetch_project_details(
 
         if not done["views"]:
             conn = proj.get("views") or {}
-            views.extend(
-                normalize_project_view(n) for n in conn.get("nodes", []) if n
-            )
+            views.extend(normalize_project_view(n) for n in conn.get("nodes", []) if n)
             page_info = conn.get("pageInfo") or {}
             if page_info.get("hasNextPage"):
                 cursors["views"] = page_info.get("endCursor")
@@ -585,9 +581,7 @@ def _fetch_project_items(
                 f"GraphQL could not access items for project {login}#{project_number}"
             )
         conn = proj.get("items") or {}
-        items.extend(
-            normalize_project_item(n) for n in conn.get("nodes", []) if n
-        )
+        items.extend(normalize_project_item(n) for n in conn.get("nodes", []) if n)
         page_info = conn.get("pageInfo") or {}
         if page_info.get("hasNextPage"):
             cursor = page_info.get("endCursor")

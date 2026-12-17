@@ -233,8 +233,12 @@ def test_org_projects_full_backup_and_incremental_skip(tmp_path):
                                 "name": "Board",
                                 "layout": "BOARD_LAYOUT",
                                 "filter": "is:open",
-                                "fields": {"nodes": [{"id": "PVTSSF_status", "name": "Status"}]},
-                                "groupByFields": {"nodes": [{"id": "PVTSSF_status", "name": "Status"}]},
+                                "fields": {
+                                    "nodes": [{"id": "PVTSSF_status", "name": "Status"}]
+                                },
+                                "groupByFields": {
+                                    "nodes": [{"id": "PVTSSF_status", "name": "Status"}]
+                                },
                                 "sortByFields": {"nodes": []},
                                 "verticalGroupByFields": {"nodes": []},
                             }
@@ -362,7 +366,9 @@ def test_org_projects_full_backup_and_incremental_skip(tmp_path):
         if "statusUpdates(" in query:
             return detail_response
         if "items(" in query:
-            return items_page_2 if variables.get("itemsAfter") == "cur1" else items_page_1
+            return (
+                items_page_2 if variables.get("itemsAfter") == "cur1" else items_page_1
+            )
         raise AssertionError(f"Unexpected query: {query}")
 
     res1 = backup_org_projects(_make_args(), tmp_path, installation, fake_graphql)
@@ -464,7 +470,9 @@ def test_discussions_backup_with_nested_replies_and_incremental_skip(tmp_path):
                                 "description": "General chat",
                                 "isAnswerable": True,
                             },
-                            "labels": {"nodes": [{"name": "planning", "color": "0052cc"}]},
+                            "labels": {
+                                "nodes": [{"name": "planning", "color": "0052cc"}]
+                            },
                             "reactionGroups": [
                                 {"content": "THUMBS_UP", "reactors": {"totalCount": 2}}
                             ],
@@ -495,7 +503,10 @@ def test_discussions_backup_with_nested_replies_and_incremental_skip(tmp_path):
                                 "author": {"login": "alice"},
                                 "reactionGroups": [],
                                 "replies": {
-                                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                    "pageInfo": {
+                                        "hasNextPage": False,
+                                        "endCursor": None,
+                                    },
                                     "nodes": [
                                         {
                                             "id": "DC_2",
@@ -553,7 +564,7 @@ def test_extract_and_backup_attachments_idempotent_and_fails_loudly(tmp_path):
     md = (
         "Here is an image ![s](https://github.com/user-attachments/assets/1111-2222) "
         "and a file [doc.pdf](https://github.com/user-attachments/files/999/doc.pdf), "
-        "plus legacy <img src=\"https://user-images.githubusercontent.com/1/shot.png\"> "
+        'plus legacy <img src="https://user-images.githubusercontent.com/1/shot.png"> '
         "and unrelated https://example.com/foo.png."
     )
     urls = extract_attachment_urls([md])
@@ -570,7 +581,9 @@ def test_extract_and_backup_attachments_idempotent_and_fails_loudly(tmp_path):
         issue_dir / "1.json",
         {
             "body": md,
-            "comment_data": [{"body": "dup https://github.com/user-attachments/assets/1111-2222"}],
+            "comment_data": [
+                {"body": "dup https://github.com/user-attachments/assets/1111-2222"}
+            ],
         },
     )
     found = collect_urls_from_repo_backup(tmp_path)
@@ -586,7 +599,9 @@ def test_extract_and_backup_attachments_idempotent_and_fails_loudly(tmp_path):
     assert res1 == {"downloaded": 3, "skipped": 0}
     assert len(downloaded) == 3
 
-    index = json.loads((tmp_path / "attachments" / "index.json").read_text(encoding="utf-8"))
+    index = json.loads(
+        (tmp_path / "attachments" / "index.json").read_text(encoding="utf-8")
+    )
     assert set(index["files"].keys()) == set(urls)
     for entry in index["files"].values():
         assert (tmp_path / "attachments" / entry["filename"]).exists()
@@ -764,7 +779,15 @@ def test_enriched_issue_and_pr_graphql_normalization_and_query_gating(tmp_path):
     assert ms["schema_version"] == SCHEMA_VERSION
 
     parsed = parse_args(
-        ["--app-id", "1", "--private-key", "k.pem", "--projects", "--discussions", "--attachments"]
+        [
+            "--app-id",
+            "1",
+            "--private-key",
+            "k.pem",
+            "--projects",
+            "--discussions",
+            "--attachments",
+        ]
     )
     assert parsed.include_projects is True
     assert parsed.include_discussions is True

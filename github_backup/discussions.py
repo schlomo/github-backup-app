@@ -142,9 +142,7 @@ def _normalize_comment(node: dict[str, Any]) -> dict[str, Any]:
         "is_answer": node.get("isAnswer", False),
         "author": normalize_user(node.get("author")),
         "reactions": normalize_reactions(node.get("reactionGroups")),
-        "replies": [
-            _normalize_reply(r) for r in replies_conn.get("nodes", []) if r
-        ],
+        "replies": [_normalize_reply(r) for r in replies_conn.get("nodes", []) if r],
     }
 
 
@@ -214,9 +212,7 @@ def _fetch_discussion_comments(
                 f"GraphQL could not access discussion {owner}/{name}#{number}"
             )
         conn = disc.get("comments") or {}
-        comments.extend(
-            _normalize_comment(n) for n in conn.get("nodes", []) if n
-        )
+        comments.extend(_normalize_comment(n) for n in conn.get("nodes", []) if n)
         page_info = conn.get("pageInfo") or {}
         if page_info.get("hasNextPage"):
             cursor = page_info.get("endCursor")

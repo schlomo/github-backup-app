@@ -71,7 +71,7 @@ def read_json_file(path: str | Path) -> dict[str, Any] | None:
     try:
         with Path(path).open("r", encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     return data if isinstance(data, dict) else None
 
@@ -108,9 +108,7 @@ def build_export_format_document(tool_version: str) -> dict[str, Any]:
         "tool": "github-backup-app",
         "tool_version": tool_version,
         "url": PROJECT_URL,
-        "generated_at": datetime.now(timezone.utc)
-        .isoformat()
-        .replace("+00:00", "Z"),
+        "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "directory_layout": {
             "status": "status.json",
             "export_format": EXPORT_FORMAT_FILENAME,
