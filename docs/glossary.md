@@ -53,10 +53,17 @@ Never overwritten.
 
 ## Metadata dump
 
-The JSON metadata (issues, pull requests, comments, milestones, labels,
-hooks, releases) and release assets in a backup. Kept deliberately
-without a restore path, as preparation for a possible exit from GitHub
-(D9).
+The versioned JSON metadata (`schema_version: 2`: organization Projects v2,
+issues, pull requests, discussions, comments, milestones, labels, hooks,
+releases), mirrored user-attachments, and release assets in a backup.
+Self-describing and consistent enough for an external importer or restore
+script; `github-backup-app` itself does not include a restore CLI (D9, D12).
+
+## Export format (`export-format.json`)
+
+The machine-readable contract written to the root of the backup directory on
+every run, documenting `schema_version`, directory layout, entity fields,
+cross-reference keys, and known GitHub restore limits (D12).
 
 ## `status.json`
 

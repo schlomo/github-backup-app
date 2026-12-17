@@ -202,3 +202,28 @@ architect's reading.
   maintainer's merge stays the last check before `:latest`.
 - **Evidence:** `AGENTS.md` Guardrails,
   `docs/principles/ai-working-process.md`.
+
+## D12: Self-describing full metadata export (`schema_version: 2`) (2026-12-17)
+
+- **Status:** in force (extends D9)
+- **Context:** the maintainer: "we are starting to use a GH repo as
+  company-wide task and project management tool ... 1st milestone is full
+  export in a format that is consistent within itself and complete enough
+  for another AI agent to write an import for any other destination, or
+  write an importer for restoring into GH (with the known limits)."
+- **Decision:** the backup directory becomes a versioned, self-describing
+  export (`export-format.json`, `schema_version: 2`) covering organization
+  Projects v2 (`{owner}/projects/{number}.json`), enriched issues and pull
+  requests (assignees, sub-issues/parent, issue types, state reasons,
+  reactions, reviews, project memberships), repository discussions, and
+  mirrored user-attachments (`attachments/index.json`). Missing required
+  GitHub App permissions (`organization_projects: read`, `discussions: read`)
+  fail loudly. Building a restore/import tool itself remains out of scope for
+  Milestone 1 (D9's git-only restore boundary still holds for the CLI itself).
+- **Consequences:** existing installations must approve two new read-only
+  GitHub App permissions (`Organization Projects: Read`, `Discussions: Read`)
+  before running `--all`; existing v1 item JSON files refresh once
+  automatically on the next run.
+- **Evidence:** `docs/design/full-export-format.md`, `github_backup/export_format.py`,
+  `github_backup/projects.py`, `github_backup/discussions.py`,
+  `github_backup/attachments.py`.

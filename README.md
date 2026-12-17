@@ -9,8 +9,8 @@ This project is a fork of [python-backup](https://github.com/josegonzalez/python
 ## What This Tool Does
 
 - **Git repositories** — bare mirrors of all branches, tags and pull-request heads; deleted or force-pushed refs are archived, never lost; fetch skipped when no ref changed on GitHub
-- **JSON metadata** — issues, pull requests, comments, milestones, labels, hooks, releases
-- **Organized storage** — `{output}/{owner}/repositories/{repo}/…` mirrors GitHub's structure
+- **Self-describing JSON export (`schema_version: 2`)** — organization Projects v2 (boards, views, custom fields, draft issues, status updates), enriched issues (assignees, sub-issues/parent, issue types, state reasons, reactions, project memberships), pull requests (reviews, reviewers, branch refs), discussions (categories, comments, replies, answers), milestones, labels, hooks, releases, and mirrored user-attachments, documented by `export-format.json` (see [docs/design/full-export-format.md](docs/design/full-export-format.md))
+- **Organized storage** — `{output}/{owner}/projects/…` and `{output}/{owner}/repositories/{repo}/…` mirror GitHub's structure
 - **GitHub App auth** — one app, many installations; no personal access tokens or SSH keys to rotate
 
 ## Key features
@@ -193,6 +193,7 @@ NOTE: You can choose between *Public* and *Private* GitHub Apps. *Public* GitHub
 
 **Repository permissions** (Read access):
 - Contents
+- Discussions
 - Issues
 - Metadata
 - Pull requests
@@ -200,6 +201,7 @@ NOTE: You can choose between *Public* and *Private* GitHub Apps. *Public* GitHub
 
 **Organization permissions** (Read access):
 - Members
+- Projects (`organization_projects: read` — required for Projects v2; missing permissions fail loudly when `--projects` or `--all` is used)
 
 ### Installation
 
@@ -216,7 +218,10 @@ Key options:
 - `--app-id`: Your GitHub App ID
 - `--private-key`: Path to your GitHub App private key file
 - `--output-directory`: Where to store the backup
-- `--all`: Include nearly everything in backup
+- `--all`: Include everything in backup (repositories, wikis, issues, PRs, milestones, labels, hooks, releases, assets, organization Projects v2, discussions, and user-attachments)
+- `--projects`: Include organization Projects v2 (boards, views, fields, items, draft issues, status updates)
+- `--discussions`: Include repository discussions (categories, comments, replies, answers)
+- `--attachments`: Mirror GitHub user-attachments referenced in issue, PR, and discussion bodies/comments
 - `--dry-run`: Show what would be backed up without doing it
 
 ## Output Structure
@@ -226,15 +231,21 @@ Backups are organized as follows:
 ```
 backup/
 ├── status.json                      # Run status for monitoring (see below)
+├── export-format.json               # Self-describing schema_version 2 contract
 ├── organization1/
+│   ├── projects/                    # Organization Projects v2 JSON files
+│   │   └── 1.json
 │   └── repositories/
 │       ├── repo1/
 │       │   ├── repo.json            # Repository metadata (also drives incremental skip)
 │       │   ├── repository/          # Bare git mirror (see "Git repositories")
 │       │   ├── wiki/                # Bare git mirror of the wiki (if any)
-│       │   ├── issues/              # JSON files
-│       │   ├── pulls/               # JSON files
-│       │   └── milestones/          # JSON files
+│       │   ├── issues/              # Enriched issue JSON files (schema_version: 2)
+│       │   ├── pulls/               # Enriched PR JSON files (schema_version: 2)
+│       │   ├── discussions/         # Discussion JSON files (schema_version: 2)
+│       │   ├── milestones/          # Milestone JSON files (schema_version: 2)
+│       │   ├── labels/              # labels.json
+│       │   └── attachments/         # Mirrored user-attachments + index.json
 │       └── repo2/
 └── organization2/
     └── repositories/

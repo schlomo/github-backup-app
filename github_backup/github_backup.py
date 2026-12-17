@@ -50,6 +50,22 @@ try:
 except ImportError:
     VERSION = "unknown"
 
+from github_backup.attachments import (
+    backup_attachments,
+    collect_urls_from_repo_backup,
+)
+from github_backup.discussions import backup_discussions
+from github_backup.export_format import (
+    SCHEMA_VERSION,
+    atomic_write_json,
+    is_schema_current,
+    normalize_reactions,
+    normalize_timestamp,
+    normalize_user,
+    write_export_format_file,
+)
+from github_backup.projects import backup_org_projects
+
 FILE_URI_PREFIX = "file://"
 STATUS_FILENAME = "status.json"
 REPO_METADATA_FILENAME = "repo.json"
@@ -270,21 +286,11 @@ def read_json_field(path, field, default=None):
 
 
 def is_item_unchanged(item_file, api_updated_at, force_full=False):
-    """Return True if the on-disk JSON for an item already covers its latest
-    update, so its (expensive) sub-resources do not need to be re-fetched.
-
-    Compares the ``updated_at`` stored in ``item_file`` against the value from
-    the listing response. GitHub emits ISO-8601 UTC (``...Z``) timestamps, which
-    are lexicographically ordered, so a stored value greater than or equal to
-    the listed value means nothing changed since the last backup.
-
-    Returns False (i.e. "fetch it") when forcing a full backup, when the listing
-    has no ``updated_at``, or when the item has no readable stored copy.
+    """Return True if the on-disk JSON for an item matches the current schema
+    version and already covers its latest update, so its expensive sub-resources
+    do not need to be re-fetched.
     """
-    if force_full or not api_updated_at:
-        return False
-    stored = read_json_field(item_file, "updated_at")
-    return stored is not None and stored >= api_updated_at
+    return is_schema_current(item_file, api_updated_at, force_full=force_full)
 
 
 def get_github_graphql_url(args):
@@ -294,23 +300,52 @@ def get_github_graphql_url(args):
 
 
 def _graphql_timestamp(value):
-    if not value:
-        return None
-    return value.replace("+00:00", "Z")
+    return normalize_timestamp(value)
 
 
 def _graphql_user(node):
-    author = node.get("author") or {}
-    login = author.get("login")
-    if not login:
+    return normalize_user(node.get("author"))
+
+
+def _graphql_issue_ref(node):
+    if not node:
         return None
-    return {"login": login}
+    repo = node.get("repository") or {}
+    return {
+        "owner": (repo.get("owner") or {}).get("login"),
+        "repo": repo.get("name"),
+        "number": node.get("number"),
+    }
+
+
+def _graphql_project_items(node):
+    items = []
+    for item in (node.get("projectItems") or {}).get("nodes", []):
+        if not item:
+            continue
+        project = item.get("project") or {}
+        owner = (project.get("owner") or {}).get("login")
+        items.append(
+            {
+                "item_id": item.get("id"),
+                "owner": owner,
+                "project_number": project.get("number"),
+                "project_title": project.get("title"),
+            }
+        )
+    return items
 
 
 def _graphql_issue_to_rest(node):
     labels = [
         {"name": label["name"], "color": label.get("color")}
         for label in (node.get("labels") or {}).get("nodes", [])
+        if label
+    ]
+    assignees = [
+        {"login": user["login"]}
+        for user in (node.get("assignees") or {}).get("nodes", [])
+        if user and user.get("login")
     ]
     milestone = node.get("milestone")
     milestone_data = None
@@ -319,34 +354,111 @@ def _graphql_issue_to_rest(node):
             "number": milestone.get("number"),
             "title": milestone.get("title"),
         }
+    issue_type = node.get("issueType")
+    issue_type_data = (
+        {
+            "id": issue_type.get("id"),
+            "name": issue_type.get("name"),
+            "description": issue_type.get("description"),
+            "color": issue_type.get("color"),
+        }
+        if issue_type
+        else None
+    )
+    sub_issues = [
+        ref
+        for ref in (
+            _graphql_issue_ref(sub)
+            for sub in (node.get("subIssues") or {}).get("nodes", [])
+        )
+        if ref is not None
+    ]
     return {
+        "schema_version": SCHEMA_VERSION,
+        "id": node.get("id"),
         "number": node["number"],
         "title": node.get("title"),
         "body": node.get("body"),
         "state": (node.get("state") or "").lower(),
+        "state_reason": node.get("stateReason"),
         "created_at": _graphql_timestamp(node.get("createdAt")),
         "updated_at": _graphql_timestamp(node.get("updatedAt")),
         "closed_at": _graphql_timestamp(node.get("closedAt")),
         "url": node.get("url"),
         "user": _graphql_user(node),
+        "assignees": assignees,
         "labels": labels,
         "milestone": milestone_data,
+        "issue_type": issue_type_data,
+        "parent": _graphql_issue_ref(node.get("parent")),
+        "sub_issues": sub_issues,
+        "locked": node.get("locked", False),
+        "active_lock_reason": node.get("activeLockReason"),
+        "reactions": normalize_reactions(node.get("reactionGroups")),
+        "project_items": _graphql_project_items(node),
         "comments": (node.get("comments") or {}).get("totalCount", 0),
     }
 
 
 def _graphql_pull_to_rest(node, include_details=False):
+    labels = [
+        {"name": label["name"], "color": label.get("color")}
+        for label in (node.get("labels") or {}).get("nodes", [])
+        if label
+    ]
+    assignees = [
+        {"login": user["login"]}
+        for user in (node.get("assignees") or {}).get("nodes", [])
+        if user and user.get("login")
+    ]
+    requested_reviewers = []
+    for req in (node.get("reviewRequests") or {}).get("nodes", []):
+        reviewer = (req or {}).get("requestedReviewer") or {}
+        if reviewer.get("login"):
+            requested_reviewers.append({"login": reviewer["login"]})
+        elif reviewer.get("slug"):
+            requested_reviewers.append({"team": reviewer["slug"]})
+    milestone = node.get("milestone")
+    milestone_data = (
+        {"number": milestone.get("number"), "title": milestone.get("title")}
+        if milestone
+        else None
+    )
+    reviews = [
+        {
+            "id": rev.get("id"),
+            "author": normalize_user(rev.get("author")),
+            "state": rev.get("state"),
+            "body": rev.get("body"),
+            "submitted_at": _graphql_timestamp(rev.get("submittedAt")),
+            "url": rev.get("url"),
+        }
+        for rev in (node.get("reviews") or {}).get("nodes", [])
+        if rev
+    ]
     data = {
+        "schema_version": SCHEMA_VERSION,
+        "id": node.get("id"),
         "number": node["number"],
         "title": node.get("title"),
         "body": node.get("body"),
         "state": (node.get("state") or "").lower(),
+        "draft": node.get("isDraft", False),
+        "head_ref": node.get("headRefName"),
+        "base_ref": node.get("baseRefName"),
         "created_at": _graphql_timestamp(node.get("createdAt")),
         "updated_at": _graphql_timestamp(node.get("updatedAt")),
         "closed_at": _graphql_timestamp(node.get("closedAt")),
         "merged_at": _graphql_timestamp(node.get("mergedAt")),
         "url": node.get("url"),
         "user": _graphql_user(node),
+        "assignees": assignees,
+        "requested_reviewers": requested_reviewers,
+        "labels": labels,
+        "milestone": milestone_data,
+        "reviews": reviews,
+        "reactions": normalize_reactions(node.get("reactionGroups")),
+        "project_items": _graphql_project_items(node),
     }
     if include_details:
         data.update(
@@ -366,6 +478,7 @@ def _graphql_pull_to_rest(node, include_details=False):
 
 def _graphql_milestone_to_rest(node):
     return {
+        "schema_version": SCHEMA_VERSION,
         "number": node["number"],
         "title": node.get("title"),
         "description": node.get("description"),
@@ -416,23 +529,50 @@ def _graphql_release_to_rest(node):
 
 def _build_repo_metadata_graphql_query(fetch):
     parts = []
+    project_items_fragment = ""
+    if fetch.get("projects"):
+        project_items_fragment = """
+                projectItems(first: 20) {
+                  nodes {
+                    id
+                    project {
+                      number title
+                      owner {
+                        ... on Organization { login }
+                        ... on User { login }
+                      }
+                    }
+                  }
+                }
+        """
+
     if fetch.get("issues"):
-        parts.append("""
+        parts.append(f"""
             issues(
               first: $issuesFirst
               after: $issuesAfter
               states: [OPEN, CLOSED]
-              orderBy: {field: UPDATED_AT, direction: DESC}
-            ) {
-              pageInfo { hasNextPage endCursor }
-              nodes {
-                number title body state createdAt updatedAt closedAt url
-                author { login }
-                comments { totalCount }
-                labels(first: 100) { nodes { name color } }
-                milestone { number title }
-              }
-            }
+              orderBy: {{field: UPDATED_AT, direction: DESC}}
+            ) {{
+              pageInfo {{ hasNextPage endCursor }}
+              nodes {{
+                id number title body state stateReason
+                createdAt updatedAt closedAt url
+                locked activeLockReason
+                author {{ login }}
+                assignees(first: 100) {{ nodes {{ login }} }}
+                comments {{ totalCount }}
+                labels(first: 100) {{ nodes {{ name color }} }}
+                milestone {{ number title }}
+                issueType {{ id name description color }}
+                parent {{ number repository {{ name owner {{ login }} }} }}
+                subIssues(first: 100) {{
+                  nodes {{ number repository {{ name owner {{ login }} }} }}
+                }}
+                reactionGroups {{ content reactors {{ totalCount }} }}
+                {project_items_fragment}
+              }}
+            }}
             """)
     if fetch.get("pulls"):
         detail_fields = ""
@@ -451,8 +591,25 @@ def _build_repo_metadata_graphql_query(fetch):
             ) {{
               pageInfo {{ hasNextPage endCursor }}
               nodes {{
-                number title body state createdAt updatedAt closedAt mergedAt url
+                id number title body state isDraft headRefName baseRefName
+                createdAt updatedAt closedAt mergedAt url
                 author {{ login }}
+                assignees(first: 100) {{ nodes {{ login }} }}
+                reviewRequests(first: 100) {{
+                  nodes {{
+                    requestedReviewer {{
+                      ... on User {{ login }}
+                      ... on Team {{ slug }}
+                    }}
+                  }}
+                }}
+                labels(first: 100) {{ nodes {{ name color }} }}
+                milestone {{ number title }}
+                reviews(first: 100) {{
+                  nodes {{ id state body submittedAt url author {{ login }} }}
+                }}
+                reactionGroups {{ content reactors {{ totalCount }} }}
+                {project_items_fragment}
                 {detail_fields}
               }}
             }}
@@ -906,6 +1063,24 @@ def parse_args(args=None):
         action="store_true",
         dest="include_milestones",
         help="include milestones in backup",
+    )
+    parser.add_argument(
+        "--projects",
+        action="store_true",
+        dest="include_projects",
+        help="include organization Projects v2 (boards, views, fields, items, drafts) in backup",
+    )
+    parser.add_argument(
+        "--discussions",
+        action="store_true",
+        dest="include_discussions",
+        help="include repository discussions (comments, replies, answers) in backup",
+    )
+    parser.add_argument(
+        "--attachments",
+        action="store_true",
+        dest="include_attachments",
+        help="download GitHub user-attachments referenced in issues, PRs, and discussions",
     )
     parser.add_argument(
         "--repositories",
@@ -1869,18 +2044,23 @@ def collect_backup_plan(args):
             regular_repos = filtered_repos
 
             # Add installation context to each repository
+            installation_permissions = installation.get("permissions")
             repos_with_context = []
             for repo in filtered_repos:
                 repo_with_context = repo.copy()
                 repo_with_context["_installation_id"] = installation_id
                 repo_with_context["_account_type"] = account_type
                 repo_with_context["_account_login"] = account_login
+                repo_with_context["_installation_permissions"] = (
+                    installation_permissions
+                )
                 repos_with_context.append(repo_with_context)
 
             installation_info = {
                 "installation_id": installation_id,
                 "account_type": account_type,
                 "account_login": account_login,
+                "permissions": installation_permissions,
                 "repositories": repos_with_context,
                 "counts": {
                     "repositories": len(regular_repos),
@@ -2036,6 +2216,68 @@ def filter_repositories(args, unfiltered_repositories):
     return unfiltered_repositories
 
 
+def download_attachment(args, installation_id, url, dest_path):
+    """Download a GitHub user-attachment URL to ``dest_path`` using the shared session.
+
+    ``requests.Session`` automatically strips the ``Authorization`` header when
+    following cross-host redirects (such as GitHub's signed object-storage URLs),
+    so the installation token is never sent to third-party hosts.
+    """
+    auth = get_auth(args, installation_id, encode=False)
+    headers = {
+        "Authorization": f"Bearer {auth}",
+        "User-Agent": f"github-backup/{VERSION}",
+    }
+    session = get_github_http_session()
+    with session.get(url, headers=headers, stream=True, timeout=120) as response:
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"Failed to download attachment {url}: "
+                f"HTTP {response.status_code} {response.reason}"
+            )
+        with open(dest_path, "wb") as handle:
+            for chunk in response.iter_content(chunk_size=65536):
+                if chunk:
+                    handle.write(chunk)
+
+
+def backup_projects(args, output_directory, installations):
+    """Back up organization-level Projects v2 across all discovered installations.
+
+    Per-account failures (including missing ``organization_projects: read``
+    permission) are isolated so unaffected accounts still finish, and recorded
+    under ``failed_accounts`` / ``projects_failed`` so ``status.json`` reports
+    ``partial`` (exit code 2) rather than silently succeeding.
+    """
+    projects_total = 0
+    projects_skipped = 0
+    failed_accounts = []
+
+    def _graphql(query, variables, installation_id):
+        return execute_graphql(args, query, variables, installation_id)
+
+    for installation in installations:
+        login = installation.get("account_login", "unknown")
+        try:
+            res = backup_org_projects(args, output_directory, installation, _graphql)
+            projects_total += res["total"]
+            projects_skipped += res["skipped"]
+        except Exception as e:
+            detail = format_exception(e)
+            logger.error(
+                f"Failed to back up Projects v2 for '{login}': {detail}",
+                exc_info=logger.isEnabledFor(logging.DEBUG),
+            )
+            failed_accounts.append({"account": login, "error": detail})
+
+    return {
+        "projects_total": projects_total,
+        "projects_skipped_unchanged": projects_skipped,
+        "projects_failed": len(failed_accounts),
+        "failed_accounts": failed_accounts,
+    }
+
+
 def backup_repositories(args, output_directory, repositories):
     logger.info("Backing up repositories")
     logger.info(f"Number of repositories to backup: {len(repositories)}")
@@ -2052,6 +2294,9 @@ def backup_repositories(args, output_directory, repositories):
     issues_skipped = 0
     pulls_skipped = 0
     milestones_skipped = 0
+    discussions_skipped = 0
+    attachments_downloaded = 0
+    attachments_skipped = 0
     git_refs_archived = 0
     recovered_repositories = []
     lfs_warnings = []
@@ -2134,6 +2379,9 @@ def backup_repositories(args, output_directory, repositories):
             fetch_milestones = args.include_milestones or args.include_everything
             fetch_labels = args.include_labels or args.include_everything
             fetch_releases = args.include_releases or args.include_everything
+            fetch_projects = args.include_projects or args.include_everything
+            fetch_discussions = args.include_discussions or args.include_everything
+            fetch_attachments = args.include_attachments or args.include_everything
             metadata_bundle = None
             if (
                 fetch_issues
@@ -2153,6 +2401,7 @@ def backup_repositories(args, output_directory, repositories):
                         "milestones": fetch_milestones,
                         "labels": fetch_labels,
                         "releases": fetch_releases,
+                        "projects": fetch_projects,
                     },
                 )
 
@@ -2192,6 +2441,14 @@ def backup_repositories(args, output_directory, repositories):
                     prefetched_labels=metadata_bundle.get("labels"),
                 )
 
+            if fetch_discussions:
+                discussions_skipped += backup_discussions(
+                    args,
+                    repo_cwd,
+                    repository,
+                    lambda q, v, iid: execute_graphql(args, q, v, iid),
+                )["skipped"]
+
             if args.include_hooks or args.include_everything:
                 backup_hooks(args, repo_cwd, repository, repos_template)
 
@@ -2204,6 +2461,20 @@ def backup_repositories(args, output_directory, repositories):
                     include_assets=args.include_assets or args.include_everything,
                     prefetched_releases=metadata_bundle.get("releases"),
                 )
+
+            if fetch_attachments:
+                urls = collect_urls_from_repo_backup(repo_cwd)
+                installation_id = repository.get("_installation_id")
+                att_res = backup_attachments(
+                    args,
+                    repo_cwd,
+                    urls,
+                    lambda url, dest: download_attachment(
+                        args, installation_id, url, dest
+                    ),
+                )
+                attachments_downloaded += att_res["downloaded"]
+                attachments_skipped += att_res["skipped"]
 
             # Persist repository metadata as backup data, only after a fully
             # successful pass, so repo.json marks a complete backup. Because
@@ -2240,6 +2511,9 @@ def backup_repositories(args, output_directory, repositories):
         "issues_skipped_unchanged": issues_skipped,
         "pulls_skipped_unchanged": pulls_skipped,
         "milestones_skipped_unchanged": milestones_skipped,
+        "discussions_skipped_unchanged": discussions_skipped,
+        "attachments_downloaded": attachments_downloaded,
+        "attachments_skipped_unchanged": attachments_skipped,
         "git_refs_archived": git_refs_archived,
         "recovered_repositories": recovered_repositories,
         "lfs_warnings": lfs_warnings,
@@ -2249,7 +2523,8 @@ def backup_repositories(args, output_directory, repositories):
     logger.info(
         f"Backup complete: {succeeded}/{total} repositories succeeded, "
         f"{len(failed_repositories)} failed, {git_skipped} git fetches skipped, "
-        f"{issues_skipped} issues + {pulls_skipped} pulls skipped (unchanged)"
+        f"{issues_skipped} issues + {pulls_skipped} pulls + "
+        f"{discussions_skipped} discussions skipped (unchanged)"
     )
     return stats
 
@@ -2468,8 +2743,7 @@ def backup_milestones(
         ):
             skipped += 1
             continue
-        with codecs.open(milestone_file, "w", encoding="utf-8") as f:
-            json_dump(milestone, f)
+        atomic_write_json(milestone_file, milestone)
 
     return {"total": len(milestones), "skipped": skipped}
 

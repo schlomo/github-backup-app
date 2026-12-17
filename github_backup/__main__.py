@@ -6,6 +6,8 @@ import sys
 from datetime import datetime, timezone
 
 from github_backup.github_backup import (
+    VERSION,
+    backup_projects,
     backup_repositories,
     check_git_lfs_install,
     check_git_version,
@@ -22,6 +24,7 @@ from github_backup.github_backup import (
     parse_args,
     retrieve_repositories,
     validate_args,
+    write_export_format_file,
     write_status_file,
 )
 
@@ -115,32 +118,42 @@ def main():
             print("\n" + "=" * 80)
             return
 
-        # Regular backup mode
-        repositories = retrieve_repositories(args, None)
-
-        # Starred repositories are now handled per installation during auto-discovery
-
-        # Gists are now handled per installation during auto-discovery
-
-        # Starred gists are now handled per installation during auto-discovery
+        # Regular backup mode: discover installations once so both repository
+        # and account-level (Projects v2) backups share the same plan.
+        backup_plan = collect_backup_plan(args)
+        repositories = []
+        for installation in backup_plan:
+            repositories.extend(installation["repositories"])
 
         repositories = filter_repositories(args, repositories)
         stats = backup_repositories(args, output_directory, repositories)
+
+        if not stats.get("interrupted") and (
+            args.include_projects or args.include_everything
+        ):
+            project_stats = backup_projects(args, output_directory, backup_plan)
+            stats.update(project_stats)
+
+        write_export_format_file(output_directory, VERSION)
 
         if stats.get("interrupted"):
             write_status_file(output_directory, "interrupted", started_at, stats=stats)
             logger.warning("Backup interrupted by user; partial progress saved.")
             sys.exit(130)
 
-        # A run is "partial" when some repositories failed but the run itself
-        # completed; this distinction is useful for monitoring/alerting.
-        status = "partial" if stats.get("repositories_failed") else "success"
+        # A run is "partial" when any repository or account-level project backup
+        # failed but the run itself completed; this distinction drives alerting.
+        has_failures = bool(
+            stats.get("repositories_failed") or stats.get("projects_failed")
+        )
+        status = "partial" if has_failures else "success"
         write_status_file(output_directory, status, started_at, stats=stats)
 
         if status == "partial":
             logger.warning(
                 "Backup finished with errors: "
-                f"{stats['repositories_failed']} repository(ies) failed. "
+                f"{stats['repositories_failed']} repository(ies) failed, "
+                f"{stats.get('projects_failed', 0)} account project backup(s) failed. "
                 "See the status file and logs above for details."
             )
             sys.exit(2)

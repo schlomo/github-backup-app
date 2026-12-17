@@ -265,6 +265,14 @@ MAIN_PAGE_TEMPLATE = """
                         <span class="permission-level">Read</span>
                     </div>
                     <div class="permission-item">
+                        <span class="permission-name">Discussions</span>
+                        <span class="permission-level">Read</span>
+                    </div>
+                    <div class="permission-item">
+                        <span class="permission-name">Organization Projects</span>
+                        <span class="permission-level">Read</span>
+                    </div>
+                    <div class="permission-item">
                         <span class="permission-name">Members</span>
                         <span class="permission-level">Read</span>
                     </div>
@@ -590,8 +598,10 @@ def create_app():
             "default_events": [],
             "default_permissions": {
                 "contents": "read",
+                "discussions": "read",
                 "issues": "read",
                 "metadata": "read",
+                "organization_projects": "read",
                 "pull_requests": "read",
                 "repository_hooks": "read",
                 "members": "read",
