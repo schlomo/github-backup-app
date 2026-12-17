@@ -15,9 +15,11 @@ from github_backup.github_backup import (
     RunLockedError,
     close_github_http_session,
     collect_backup_plan,
+    collect_plan_permission_warnings,
     filter_repositories,
     format_exception,
     get_github_api_host,
+    get_github_host,
     log_runtime_environment,
     logger,
     mkdir_p,
@@ -115,6 +117,18 @@ def main():
             print(f"\n📂 Directory structure:")
             print(f"   {output_directory}/{{owner}}/repositories/{{repo_name}}")
 
+            app_info = backup_plan[0].get("app_info") if backup_plan else None
+            perm_warnings = collect_plan_permission_warnings(
+                backup_plan,
+                args,
+                app_info=app_info,
+                github_host=get_github_host(args),
+            )
+            if perm_warnings:
+                print("\n⚠️  PERMISSION WARNINGS:")
+                for warn in perm_warnings:
+                    print(f"   • {warn['message']}")
+
             print("\n" + "=" * 80)
             return
 
@@ -132,7 +146,17 @@ def main():
             args.include_projects or args.include_everything
         ):
             project_stats = backup_projects(args, output_directory, backup_plan)
+            proj_warnings = project_stats.pop("permission_warnings", [])
             stats.update(project_stats)
+            if proj_warnings:
+                existing = list(stats.get("permission_warnings") or [])
+                seen = {(w["account"], w["permission"]) for w in existing}
+                for warn in proj_warnings:
+                    key = (warn["account"], warn["permission"])
+                    if key not in seen:
+                        existing.append(warn)
+                        seen.add(key)
+                stats["permission_warnings"] = existing
 
         write_export_format_file(output_directory, VERSION)
 

@@ -39,11 +39,15 @@ Every backup directory carries `export-format.json` at its root alongside
   when both `stored["schema_version"] >= 2` and `stored["updated_at"] >= api_updated_at`.
   Existing v1 backups (without `schema_version`) refresh each item once
   automatically, then resume fast incremental skips.
-- **Fail early and loudly:** missing `organization_projects: read` (for
-  Organization installations when `--projects`/`--all` is active) or missing
-  `discussions: read` (for repositories with discussions enabled when
-  `--discussions`/`--all` is active) raises `PermissionError` immediately,
-  recording the failure in `status.json` (`partial`, exit code `2`).
+- **Guided permission upgrades & soft migration:** `GET /app` and
+  `GET /app/installations` are compared to detect whether the GitHub App itself
+  lacks a permission (`organization_projects: read` or `discussions: read`) or
+  whether an installation has not yet approved it, printing clickable deep
+  links for each step (and in `--dry-run`). Explicit flags (`--projects`,
+  `--discussions`) or `--strict-permissions` fail loudly with `PermissionError`
+  (`status: "partial"`, exit code `2`); `--all` alone skips only the unapproved
+  scope, emits a loud warning, and records `permission_warnings` in
+  `status.json` so existing nightly backups keep running during rollout.
 
 ## 3. Why
 

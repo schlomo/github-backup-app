@@ -792,3 +792,150 @@ def test_enriched_issue_and_pr_graphql_normalization_and_query_gating(tmp_path):
     assert parsed.include_projects is True
     assert parsed.include_discussions is True
     assert parsed.include_attachments is True
+
+
+# ---------------------------------------------------------------------------
+# Permission deep links & graceful degradation (soft migration)
+# ---------------------------------------------------------------------------
+
+
+def test_permission_guidance_distinguishes_app_vs_installation_and_builds_links(
+    tmp_path,
+):
+    from github_backup.permissions import (
+        build_app_permissions_url,
+        build_installation_url,
+        format_missing_permission_guidance,
+    )
+
+    personal_app = {
+        "slug": "gh-backup-schlomo",
+        "owner": {"type": "User", "login": "schlomo"},
+        "permissions": {"contents": "read", "issues": "read"},
+    }
+    org_app = {
+        "slug": "tektit-backup",
+        "owner": {"type": "Organization", "login": "tektit"},
+        "permissions": {
+            "contents": "read",
+            "organization_projects": "read",
+            "discussions": "read",
+        },
+    }
+    assert (
+        build_app_permissions_url(personal_app)
+        == "https://github.com/settings/apps/gh-backup-schlomo/permissions"
+    )
+    assert (
+        build_app_permissions_url(org_app)
+        == "https://github.com/organizations/tektit/settings/apps/tektit-backup/permissions"
+    )
+
+    installation = {
+        "installation_id": 99,
+        "account_type": "Organization",
+        "account_login": "acme",
+        "html_url": "https://github.com/organizations/acme/settings/installations/99",
+        "permissions": {"contents": "read", "issues": "read"},
+    }
+    assert (
+        build_installation_url(installation)
+        == "https://github.com/organizations/acme/settings/installations/99"
+    )
+
+    # Case 1: App itself does not request organization_projects yet
+    g1 = format_missing_permission_guidance(
+        "organization_projects", installation, app_info=personal_app
+    )
+    assert g1["state"] == "app_missing_permission"
+    assert g1["app_permissions_url"] == (
+        "https://github.com/settings/apps/gh-backup-schlomo/permissions"
+    )
+    assert g1["installation_url"] == (
+        "https://github.com/organizations/acme/settings/installations/99"
+    )
+    assert "Step 1" in g1["message"] and "Step 2" in g1["message"]
+
+    # Case 2: App already requests it, only installation approval is pending
+    g2 = format_missing_permission_guidance(
+        "organization_projects", installation, app_info=org_app
+    )
+    assert g2["state"] == "installation_pending_approval"
+    assert "has not approved" in g2["message"]
+    assert g2["installation_url"] in g2["message"]
+
+
+def test_soft_migration_degrades_gracefully_under_all_and_fails_when_strict(tmp_path):
+    installation = {
+        "installation_id": 42,
+        "account_type": "Organization",
+        "account_login": "acme",
+        "html_url": "https://github.com/organizations/acme/settings/installations/42",
+        "permissions": {"contents": "read", "issues": "read"},
+    }
+    app_info = {
+        "slug": "gh-backup-schlomo",
+        "owner": {"type": "User", "login": "schlomo"},
+        "permissions": {"contents": "read", "organization_projects": "read"},
+    }
+
+    # --all without explicit --projects or --strict-permissions: soft degradation
+    soft_args = _make_args(
+        include_everything=True,
+        include_projects=False,
+        include_discussions=False,
+        strict_permissions=False,
+    )
+    res = backup_org_projects(
+        soft_args,
+        tmp_path,
+        installation,
+        graphql_fn=lambda q, v, iid: pytest.fail("should skip without querying"),
+        app_info=app_info,
+    )
+    assert res["total"] == 0
+    assert res["skipped"] == 0
+    assert len(res["permission_warnings"]) == 1
+    assert (
+        res["permission_warnings"][0]["installation_url"]
+        == "https://github.com/organizations/acme/settings/installations/42"
+    )
+
+    # --all with --strict-permissions: fails loudly with deep link
+    strict_args = _make_args(
+        include_everything=True,
+        include_projects=False,
+        strict_permissions=True,
+    )
+    with pytest.raises(PermissionError, match="settings/installations/42"):
+        backup_org_projects(
+            strict_args,
+            tmp_path,
+            installation,
+            graphql_fn=lambda q, v, iid: pytest.fail("should fail before querying"),
+            app_info=app_info,
+        )
+
+    # Discussions under --all without explicit --discussions: soft degradation
+    repo = {
+        "owner": {"login": "acme"},
+        "name": "tasks",
+        "has_discussions": True,
+        "_installation_id": 42,
+        "_account_type": "Organization",
+        "_account_login": "acme",
+        "_installation_html_url": (
+            "https://github.com/organizations/acme/settings/installations/42"
+        ),
+        "_installation_permissions": {"contents": "read"},
+        "_app_info": app_info,
+    }
+    disc_res = backup_discussions(
+        soft_args,
+        tmp_path,
+        repo,
+        graphql_fn=lambda q, v, iid: pytest.fail("should skip without querying"),
+    )
+    assert disc_res["total"] == 0
+    assert len(disc_res["permission_warnings"]) == 1
+    assert disc_res["permission_warnings"][0]["permission"] == "discussions"

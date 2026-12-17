@@ -11,6 +11,11 @@ from github_backup.export_format import (
     normalize_timestamp,
     normalize_user,
 )
+from github_backup.permissions import (
+    format_missing_permission_guidance,
+    has_permission,
+    should_fail_on_missing_permission,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -249,23 +254,25 @@ query OrgProjectItems($login: String!, $number: Int!, $itemsAfter: String) {
 """
 
 
-def check_org_projects_permission(installation: dict[str, Any]) -> None:
+def check_org_projects_permission(
+    installation: dict[str, Any],
+    *,
+    app_info: dict[str, Any] | None = None,
+    github_host: str = "github.com",
+) -> None:
     """Fail loudly if an Organization installation lacks ``organization_projects``."""
     if installation.get("account_type") != "Organization":
         return
-    permissions = installation.get("permissions")
-    if permissions is None:
-        return
-    level = permissions.get(REQUIRED_ORG_PROJECTS_PERMISSION)
-    if level not in ("read", "write"):
-        login = installation.get("account_login", "unknown")
-        raise PermissionError(
-            f"Organization '{login}' installation is missing required GitHub App "
-            f"permission '{REQUIRED_ORG_PROJECTS_PERMISSION}: read' "
-            "(Organization permissions -> Projects: Read). "
-            "Grant this permission in the GitHub App settings and approve the "
-            "permission update on the installation."
+    if not has_permission(
+        installation.get("permissions"), REQUIRED_ORG_PROJECTS_PERMISSION
+    ):
+        guidance = format_missing_permission_guidance(
+            REQUIRED_ORG_PROJECTS_PERMISSION,
+            installation,
+            app_info=app_info,
+            github_host=github_host,
         )
+        raise PermissionError(guidance["message"])
 
 
 def normalize_field_definition(node: dict[str, Any]) -> dict[str, Any]:
@@ -596,7 +603,10 @@ def backup_org_projects(
     output_directory: str | Path,
     installation: dict[str, Any],
     graphql_fn: Callable[[str, dict[str, Any], int], dict[str, Any]],
-) -> dict[str, int]:
+    *,
+    app_info: dict[str, Any] | None = None,
+    github_host: str = "github.com",
+) -> dict[str, Any]:
     """Back up all Projects v2 for an Organization installation.
 
     Writes ``{output_directory}/{owner}/projects/{number}.json`` atomically and
@@ -613,7 +623,24 @@ def backup_org_projects(
         )
         return {"total": 0, "skipped": 0}
 
-    check_org_projects_permission(installation)
+    resolved_app_info = app_info or installation.get("app_info")
+    if not has_permission(
+        installation.get("permissions"), REQUIRED_ORG_PROJECTS_PERMISSION
+    ):
+        guidance = format_missing_permission_guidance(
+            REQUIRED_ORG_PROJECTS_PERMISSION,
+            installation,
+            app_info=resolved_app_info,
+            github_host=github_host,
+        )
+        if should_fail_on_missing_permission(
+            args, getattr(args, "include_projects", False)
+        ):
+            raise PermissionError(guidance["message"])
+        logger.warning(
+            f"Skipping Projects v2 for organization '{login}': {guidance['message']}"
+        )
+        return {"total": 0, "skipped": 0, "permission_warnings": [guidance]}
 
     projects_list: list[dict[str, Any]] = []
     cursor: str | None = None

@@ -64,6 +64,10 @@ from github_backup.export_format import (
     normalize_user,
     write_export_format_file,
 )
+from github_backup.permissions import (
+    collect_plan_permission_warnings,
+    has_permission,
+)
 from github_backup.projects import backup_org_projects
 
 FILE_URI_PREFIX = "file://"
@@ -1083,6 +1087,16 @@ def parse_args(args=None):
         help="download GitHub user-attachments referenced in issues, PRs, and discussions",
     )
     parser.add_argument(
+        "--strict-permissions",
+        action="store_true",
+        dest="strict_permissions",
+        help=(
+            "fail loudly on missing optional GitHub App permissions even when "
+            "using --all (by default --all skips unapproved new scopes with "
+            "warnings and deep links so existing backups keep succeeding)"
+        ),
+    )
+    parser.add_argument(
         "--repositories",
         action="store_true",
         dest="include_repository",
@@ -1990,13 +2004,49 @@ def retrieve_repositories(args, authenticated_user):
     return retrieve_all_accessible_repositories(args)
 
 
+def fetch_github_app_info(app_id, private_key, github_host="api.github.com"):
+    """Fetch GitHub App metadata (``slug``, ``owner``, ``permissions``) via ``GET /app``.
+
+    Best-effort: returns ``None`` if the metadata call fails so backup discovery
+    is never blocked by it.
+    """
+    try:
+        if private_key.startswith(FILE_URI_PREFIX):
+            key_pem = read_file_contents(private_key)
+        elif os.path.exists(private_key):
+            key_pem = read_file_contents(f"{FILE_URI_PREFIX}{private_key}")
+        else:
+            key_pem = private_key
+
+        now = int(time.time())
+        jwt_token = jwt.encode(
+            {"iat": now - 60, "exp": now + 600, "iss": str(app_id)},
+            key_pem,
+            algorithm="RS256",
+        )
+        headers = {
+            "Authorization": f"Bearer {jwt_token}",
+            "Accept": "application/vnd.github.v3+json",
+            "User-Agent": f"github-backup/{VERSION}",
+        }
+        request = Request(f"https://{github_host}/app", headers=headers)
+        response = urlopen(request, context=https_ctx)
+        return json.loads(response.read().decode("utf-8"))
+    except Exception as e:
+        logger.debug(f"Could not fetch GitHub App metadata via GET /app: {e}")
+        return None
+
+
 def collect_backup_plan(args):
     """Collect all information about what would be backed up without actually backing up."""
     logger.info("Collecting backup plan...")
 
+    api_host = get_github_api_host(args)
+    app_info = fetch_github_app_info(args.app_id, args.private_key, api_host)
+
     # Discover all installations
     installations = discover_github_app_installations(
-        args.app_id, args.private_key, get_github_api_host(args)
+        args.app_id, args.private_key, api_host
     )
 
     if not installations:
@@ -2029,7 +2079,7 @@ def collect_backup_plan(args):
                 args.app_id,
                 installation_id,
                 args.private_key,
-                get_github_api_host(args),
+                api_host,
             )
 
             # Get repositories for this installation
@@ -2045,6 +2095,7 @@ def collect_backup_plan(args):
 
             # Add installation context to each repository
             installation_permissions = installation.get("permissions")
+            installation_html_url = installation.get("html_url")
             repos_with_context = []
             for repo in filtered_repos:
                 repo_with_context = repo.copy()
@@ -2054,13 +2105,17 @@ def collect_backup_plan(args):
                 repo_with_context["_installation_permissions"] = (
                     installation_permissions
                 )
+                repo_with_context["_installation_html_url"] = installation_html_url
+                repo_with_context["_app_info"] = app_info
                 repos_with_context.append(repo_with_context)
 
             installation_info = {
                 "installation_id": installation_id,
                 "account_type": account_type,
                 "account_login": account_login,
+                "html_url": installation_html_url,
                 "permissions": installation_permissions,
+                "app_info": app_info,
                 "repositories": repos_with_context,
                 "counts": {
                     "repositories": len(regular_repos),
@@ -2245,13 +2300,15 @@ def backup_projects(args, output_directory, installations):
     """Back up organization-level Projects v2 across all discovered installations.
 
     Per-account failures (including missing ``organization_projects: read``
-    permission) are isolated so unaffected accounts still finish, and recorded
-    under ``failed_accounts`` / ``projects_failed`` so ``status.json`` reports
-    ``partial`` (exit code 2) rather than silently succeeding.
+    when ``--projects`` or ``--strict-permissions`` is used) are isolated so
+    unaffected accounts still finish, and recorded under ``failed_accounts`` /
+    ``projects_failed`` so ``status.json`` reports ``partial`` (exit code 2).
     """
     projects_total = 0
     projects_skipped = 0
     failed_accounts = []
+    permission_warnings = []
+    github_host = get_github_host(args)
 
     def _graphql(query, variables, installation_id):
         return execute_graphql(args, query, variables, installation_id)
@@ -2259,9 +2316,16 @@ def backup_projects(args, output_directory, installations):
     for installation in installations:
         login = installation.get("account_login", "unknown")
         try:
-            res = backup_org_projects(args, output_directory, installation, _graphql)
+            res = backup_org_projects(
+                args,
+                output_directory,
+                installation,
+                _graphql,
+                github_host=github_host,
+            )
             projects_total += res["total"]
             projects_skipped += res["skipped"]
+            permission_warnings.extend(res.get("permission_warnings") or [])
         except Exception as e:
             detail = format_exception(e)
             logger.error(
@@ -2275,6 +2339,7 @@ def backup_projects(args, output_directory, installations):
         "projects_skipped_unchanged": projects_skipped,
         "projects_failed": len(failed_accounts),
         "failed_accounts": failed_accounts,
+        "permission_warnings": permission_warnings,
     }
 
 
@@ -2282,6 +2347,7 @@ def backup_repositories(args, output_directory, repositories):
     logger.info("Backing up repositories")
     logger.info(f"Number of repositories to backup: {len(repositories)}")
     repos_template = "https://{0}/repos".format(get_github_api_host(args))
+    github_host = get_github_host(args)
 
     # Git: fetch_repository compares GitHub's refs (one ls-remote) with the
     # mirror and skips the (often dominant) fetch when nothing changed.
@@ -2300,6 +2366,8 @@ def backup_repositories(args, output_directory, repositories):
     git_refs_archived = 0
     recovered_repositories = []
     lfs_warnings = []
+    permission_warnings = []
+    seen_perm_warnings = set()
     failed_repositories = []
     accounts = set()
     interrupted = False
@@ -2382,6 +2450,9 @@ def backup_repositories(args, output_directory, repositories):
             fetch_projects = args.include_projects or args.include_everything
             fetch_discussions = args.include_discussions or args.include_everything
             fetch_attachments = args.include_attachments or args.include_everything
+            can_query_project_items = fetch_projects and has_permission(
+                repository.get("_installation_permissions"), "organization_projects"
+            )
             metadata_bundle = None
             if (
                 fetch_issues
@@ -2401,7 +2472,7 @@ def backup_repositories(args, output_directory, repositories):
                         "milestones": fetch_milestones,
                         "labels": fetch_labels,
                         "releases": fetch_releases,
-                        "projects": fetch_projects,
+                        "projects": can_query_project_items,
                     },
                 )
 
@@ -2442,12 +2513,19 @@ def backup_repositories(args, output_directory, repositories):
                 )
 
             if fetch_discussions:
-                discussions_skipped += backup_discussions(
+                disc_res = backup_discussions(
                     args,
                     repo_cwd,
                     repository,
                     lambda q, v, iid: execute_graphql(args, q, v, iid),
-                )["skipped"]
+                    github_host=github_host,
+                )
+                discussions_skipped += disc_res["skipped"]
+                for warn in disc_res.get("permission_warnings") or []:
+                    key = (warn["account"], warn["permission"])
+                    if key not in seen_perm_warnings:
+                        seen_perm_warnings.add(key)
+                        permission_warnings.append(warn)
 
             if args.include_hooks or args.include_everything:
                 backup_hooks(args, repo_cwd, repository, repos_template)
@@ -2517,6 +2595,7 @@ def backup_repositories(args, output_directory, repositories):
         "git_refs_archived": git_refs_archived,
         "recovered_repositories": recovered_repositories,
         "lfs_warnings": lfs_warnings,
+        "permission_warnings": permission_warnings,
         "failed_repositories": failed_repositories,
         "interrupted": interrupted,
     }

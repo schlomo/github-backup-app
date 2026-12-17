@@ -201,7 +201,15 @@ NOTE: You can choose between *Public* and *Private* GitHub Apps. *Public* GitHub
 
 **Organization permissions** (Read access):
 - Members
-- Projects (`organization_projects: read` — required for Projects v2; missing permissions fail loudly when `--projects` or `--all` is used)
+- Projects (`organization_projects: read` — required for Projects v2)
+
+### Upgrading Permissions on an Existing GitHub App
+
+Do **not** re-run `github-backup-create-app` to add scopes — GitHub's App Manifest flow always creates a brand-new App. Instead:
+
+1. **Update the App:** open your App's permissions page (`https://github.com/settings/apps/<app-slug>/permissions`, or `/organizations/<org>/settings/apps/<app-slug>/permissions` for an org-owned App) and set **Discussions: Read** and **Organization Projects: Read**.
+2. **Approve on every installation:** GitHub does not grant new scopes automatically; each account/org owner must open their installation page and click **Review request → Accept new permissions**.
+3. **Soft migration while rolling out:** running `--dry-run` or `--all` automatically detects which step is pending and prints clickable deep links for both the App permissions page and each unapproved installation. Under `--all`, missing new scopes are skipped with loud warnings (and recorded under `summary.permission_warnings` in `status.json`) so existing backups keep succeeding; pass `--strict-permissions` (or `--projects` / `--discussions` explicitly) to fail loudly instead.
 
 ### Installation
 
@@ -222,7 +230,8 @@ Key options:
 - `--projects`: Include organization Projects v2 (boards, views, fields, items, draft issues, status updates)
 - `--discussions`: Include repository discussions (categories, comments, replies, answers)
 - `--attachments`: Mirror GitHub user-attachments referenced in issue, PR, and discussion bodies/comments
-- `--dry-run`: Show what would be backed up without doing it
+- `--strict-permissions`: Fail loudly on missing optional permissions even when using `--all`
+- `--dry-run`: Show what would be backed up (and any missing permissions with clickable deep links) without doing it
 
 ## Output Structure
 

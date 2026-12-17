@@ -12,6 +12,11 @@ from github_backup.export_format import (
     normalize_timestamp,
     normalize_user,
 )
+from github_backup.permissions import (
+    format_missing_permission_guidance,
+    has_permission,
+    should_fail_on_missing_permission,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -101,22 +106,34 @@ query DiscussionComments($owner: String!, $name: String!, $number: Int!, $after:
 """
 
 
-def check_discussions_permission(repository: dict[str, Any]) -> None:
+def _repo_installation_dict(repository: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "installation_id": repository.get("_installation_id"),
+        "account_type": repository.get("_account_type"),
+        "account_login": repository.get("_account_login")
+        or (repository.get("owner") or {}).get("login", "unknown"),
+        "html_url": repository.get("_installation_html_url"),
+        "permissions": repository.get("_installation_permissions"),
+    }
+
+
+def check_discussions_permission(
+    repository: dict[str, Any],
+    *,
+    app_info: dict[str, Any] | None = None,
+    github_host: str = "github.com",
+) -> None:
     """Fail loudly if the installation lacks ``discussions: read`` for a repo with discussions."""
-    permissions = repository.get("_installation_permissions")
-    if permissions is None:
-        return
-    level = permissions.get(REQUIRED_DISCUSSIONS_PERMISSION)
-    if level not in ("read", "write"):
-        owner = (repository.get("owner") or {}).get("login", "unknown")
-        name = repository.get("name", "unknown")
-        raise PermissionError(
-            f"Installation for '{owner}/{name}' is missing required GitHub App "
-            f"permission '{REQUIRED_DISCUSSIONS_PERMISSION}: read' "
-            "(Repository permissions -> Discussions: Read). "
-            "Grant this permission in the GitHub App settings and approve the "
-            "permission update on the installation."
+    if not has_permission(
+        repository.get("_installation_permissions"), REQUIRED_DISCUSSIONS_PERMISSION
+    ):
+        guidance = format_missing_permission_guidance(
+            REQUIRED_DISCUSSIONS_PERMISSION,
+            _repo_installation_dict(repository),
+            app_info=app_info or repository.get("_app_info"),
+            github_host=github_host,
         )
+        raise PermissionError(guidance["message"])
 
 
 def _normalize_reply(node: dict[str, Any]) -> dict[str, Any]:
@@ -226,12 +243,33 @@ def backup_discussions(
     repo_cwd: str | Path,
     repository: dict[str, Any],
     graphql_fn: Callable[[str, dict[str, Any], int], dict[str, Any]],
-) -> dict[str, int]:
+    *,
+    app_info: dict[str, Any] | None = None,
+    github_host: str = "github.com",
+) -> dict[str, Any]:
     """Back up repository Discussions into ``{repo_cwd}/discussions/{number}.json``."""
     if repository.get("has_discussions") is False:
         return {"total": 0, "skipped": 0}
 
-    check_discussions_permission(repository)
+    if not has_permission(
+        repository.get("_installation_permissions"), REQUIRED_DISCUSSIONS_PERMISSION
+    ):
+        guidance = format_missing_permission_guidance(
+            REQUIRED_DISCUSSIONS_PERMISSION,
+            _repo_installation_dict(repository),
+            app_info=app_info or repository.get("_app_info"),
+            github_host=github_host,
+        )
+        if should_fail_on_missing_permission(
+            args, getattr(args, "include_discussions", False)
+        ):
+            raise PermissionError(guidance["message"])
+        owner = (repository.get("owner") or {}).get("login", "unknown")
+        name = repository.get("name", "unknown")
+        logger.warning(
+            f"Skipping discussions for '{owner}/{name}': {guidance['message']}"
+        )
+        return {"total": 0, "skipped": 0, "permission_warnings": [guidance]}
 
     owner = repository["owner"]["login"]
     name = repository["name"]

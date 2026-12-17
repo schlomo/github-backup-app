@@ -216,14 +216,19 @@ architect's reading.
   Projects v2 (`{owner}/projects/{number}.json`), enriched issues and pull
   requests (assignees, sub-issues/parent, issue types, state reasons,
   reactions, reviews, project memberships), repository discussions, and
-  mirrored user-attachments (`attachments/index.json`). Missing required
-  GitHub App permissions (`organization_projects: read`, `discussions: read`)
-  fail loudly. Building a restore/import tool itself remains out of scope for
-  Milestone 1 (D9's git-only restore boundary still holds for the CLI itself).
-- **Consequences:** existing installations must approve two new read-only
+  mirrored user-attachments (`attachments/index.json`). Explicit feature flags
+  (`--projects`, `--discussions`) or `--strict-permissions` fail loudly on
+  missing permissions with clickable GitHub deep links; `--all` alone degrades
+  gracefully (skips only the unapproved scope, logs a warning with deep links,
+  and records `permission_warnings` in `status.json`) so existing nightly
+  backups keep succeeding during permission rollout. Building a restore/import
+  tool itself remains out of scope for Milestone 1 (D9's git-only restore
+  boundary still holds for the CLI itself).
+- **Consequences:** existing installations can approve the two new read-only
   GitHub App permissions (`Organization Projects: Read`, `Discussions: Read`)
-  before running `--all`; existing v1 item JSON files refresh once
-  automatically on the next run.
+  incrementally using the printed deep links without interrupting nightly
+  backups; existing v1 item JSON files refresh once automatically on the next
+  run.
 - **Evidence:** `docs/design/full-export-format.md`, `github_backup/export_format.py`,
-  `github_backup/projects.py`, `github_backup/discussions.py`,
-  `github_backup/attachments.py`.
+  `github_backup/permissions.py`, `github_backup/projects.py`,
+  `github_backup/discussions.py`, `github_backup/attachments.py`.
