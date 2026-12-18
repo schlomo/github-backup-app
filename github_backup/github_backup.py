@@ -310,9 +310,7 @@ def read_json_field(path, field, default=None):
     return default
 
 
-def is_item_unchanged(
-    item_file, api_updated_at, force_full=False, required_parts=None
-):
+def is_item_unchanged(item_file, api_updated_at, force_full=False, required_parts=None):
     """Return True if the on-disk JSON matches schema_version, updated_at, and required_parts."""
     return is_schema_current(
         item_file,
