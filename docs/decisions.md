@@ -244,8 +244,8 @@ architect's reading.
   object is a permanent gap; `last_success_at` moves only on
   `success` and a second timestamp moves on `success` and `degraded`;
   a missing permission is always a gap, with no strict mode;
-  `--quiet` becomes the compact output, the overview alone, and no
-  longer prints each warning. Signed off by the maintainer ("yes to
+  `--quiet` becomes the compact output, the overview alone unless
+  the run failed, and no longer prints each warning. Signed off by the maintainer ("yes to
   all five"): what never existed or no App can read is not a gap;
   the proof is asking again for an attachment the backup holds; a
   file over the size cap is an open gap; wiki, hooks and release-asset
