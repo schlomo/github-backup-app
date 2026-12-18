@@ -54,17 +54,22 @@ def _configure_logging(args):
     else:
         run_log_level = logging.INFO
 
-    # Reset existing handlers so repeated in-process invocations stay clean.
+    # Reset only our own handlers so repeated in-process invocations stay clean
+    # without stripping external handlers (e.g. pytest's caplog handler).
     for handler in list(root.handlers):
-        root.removeHandler(handler)
+        if getattr(handler, "_ghb_managed", False):
+            root.removeHandler(handler)
 
     pre_lock_buffer = PreLockLogBuffer()
+    pre_lock_buffer._ghb_managed = True
     warning_counter = WarningCounterHandler()
+    warning_counter._ghb_managed = True
     root.addHandler(pre_lock_buffer)
     root.addHandler(warning_counter)
 
     if not args.quiet:
         stderr_handler = logging.StreamHandler(sys.stderr)
+        stderr_handler._ghb_managed = True
         stderr_handler.setLevel(run_log_level)
         stderr_handler.setFormatter(stderr_formatter)
         root.addHandler(stderr_handler)
