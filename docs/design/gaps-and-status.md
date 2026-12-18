@@ -163,8 +163,8 @@ Status:   /backup/status.json
 - Permanent gaps are a count, and are listed only in the run that
   first records them.
 - Warnings are a count, with the run log's path.
-- A run that ends `failed` (it aborted or crashed, the unhandled
-  error included) is never short: it prints the overview with
+- A run that ends `failed` (it aborted, or any exception reached the
+  top of the program) is never short: it prints the overview with
   `FAILED` and the error, and under `--quiet` the run log after it,
   so the mail carries everything. A process that is killed outright
   prints nothing more; its exit code and `last-run.log` remain.
