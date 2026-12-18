@@ -63,6 +63,23 @@ without a restore path, as preparation for a possible exit from GitHub
 The machine-readable summary each run writes for monitoring. A clean
 `status.json` after every run is half of what "working" means (D9).
 
+## Gap
+
+An item a backup does not hold because GitHub will not serve it or an
+App permission is not approved. An **open gap** could still be
+fetched and is retried every run; a **permanent gap** has no source
+any more (D12).
+
+## Gap record
+
+The file in a backup that lists its gaps. A skipped item that is not
+in it is a bug (D12, [design](design/gaps-and-status.md)).
+
+## Degraded
+
+The `status.json` status of a run that completed with at least one
+open gap. Permanent gaps alone leave a run `success` (D12).
+
 ## PR image
 
 The container image `ghcr.io/schlomo/github-backup-app:pr-<n>` that a

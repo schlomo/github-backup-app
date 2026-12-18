@@ -146,7 +146,7 @@ it becomes a mechanical check (lint, CI gate) once one exists.
   review (related ones count as one), its description checked against
   the diff, and any later commit delta-reviewed, except a mechanical
   one and a NIT fix whose word diff someone else has read; until then,
-  UNREVIEWED.
+  UNREVIEWED. A claimed review links its posted findings (D15).
   [Adversarial review](docs/principles/ai-working-process.md#every-change-gets-an-adversarial-review)
 - A series of rule edits ends with one top-tier consistency pass.
   [Consistency pass](docs/principles/ai-working-process.md#finish-a-series-of-rule-edits-with-one-consistency-pass)

@@ -6,8 +6,11 @@ and every principle change gets one too (see "Changing a principle" in
 [principles/ai-working-process.md](principles/ai-working-process.md)).
 Append-only: an entry is written after a human's yes, in the same
 change as what it records. Entries are numbered D1, D2, … in order and
-dated. An entry is never deleted: a superseded one stays, marked with
-the entry that superseded it.
+dated. A number is taken at merge: a branch uses the next free number
+on the trunk when it merges the trunk in, and renumbers its entries,
+and every reference to them, when another entry landed first. An
+entry is never deleted: a superseded one stays, marked with the entry
+that superseded it.
 
 A deliberate omission (something left out of the system or the docs
 on purpose) is a decision too: its entry gives the reason, so a later
@@ -233,7 +236,8 @@ architect's reading.
   backed up, not that nothing is missing. Accepted by the maintainer:
   a wrongly classified "not found" is reported `success` and retried
   only with `--force-full`. Monitors must learn the new status.
-- **Evidence:** `docs/principles/engineering.md`; the review of PR 16,
+- **Evidence:** `docs/principles/engineering.md`,
+  `docs/design/gaps-and-status.md`; the review of PR 16,
   <https://github.com/schlomo/github-backup-app/pull/16#issuecomment-7832373252>.
 
 ## D13: A backup holds only its repositories' own content (2026-12-18)
@@ -272,3 +276,19 @@ architect's reading.
   real run of its PR image before the merge.
 - **Evidence:** this session; `backlog.md` and `docs/architecture.md`
   still to be aligned by an architect session.
+
+## D15: A claimed review links its findings (principle change) (2026-12-18)
+
+- **Status:** in force
+- **Context:** PR 16's description said "adversarial review and delta
+  reviews completed" with no review recorded anywhere. The maintainer,
+  asked whether to add the rule: "yes, go ahead with that order and
+  both rule edits".
+- **Decision:** "Every change gets an adversarial review" gains: a
+  review posts its findings on the MR/PR, and a description that
+  claims a review links them; without the link the change is
+  UNREVIEWED. The second rule edit, decision numbers are taken at
+  merge, is in this file's header.
+- **Consequences:** a review done in a session and never posted does
+  not count; posting it is one comment.
+- **Evidence:** `docs/principles/ai-working-process.md`, `AGENTS.md`.
