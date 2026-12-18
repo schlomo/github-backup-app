@@ -1325,9 +1325,6 @@ def parse_args(args=None):
 
 def validate_args(args):
     """Validate argument combinations and dependencies."""
-    if args.quiet:
-        logger.setLevel(logging.WARNING)
-
     # GitHub App authentication is now mandatory
     if not (args.app_id and args.private_key):
         raise Exception(
