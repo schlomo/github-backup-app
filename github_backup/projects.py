@@ -1,4 +1,4 @@
-"""Organization-level GitHub Projects v2 backup."""
+"""Organization-level GitHub Projects v2 backup (D12, D16)."""
 
 import logging
 from pathlib import Path
@@ -11,10 +11,10 @@ from github_backup.export_format import (
     normalize_timestamp,
     normalize_user,
 )
+from github_backup.gaps import GapRecord
 from github_backup.permissions import (
     format_missing_permission_guidance,
     has_permission,
-    should_fail_on_missing_permission,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,7 +53,7 @@ query OrgProjectDetails(
 ) {
   organization(login: $login) {
     projectV2(number: $number) {
-      fields(first: 100, after: $fieldsAfter) {
+      fields(first: 50, after: $fieldsAfter) {
         pageInfo { hasNextPage endCursor }
         nodes {
           __typename
@@ -94,7 +94,7 @@ query OrgProjectDetails(
           }
         }
       }
-      views(first: 50, after: $viewsAfter) {
+      views(first: 25, after: $viewsAfter) {
         pageInfo { hasNextPage endCursor }
         nodes {
           id
@@ -103,16 +103,19 @@ query OrgProjectDetails(
           layout
           filter
           fields(first: 50) {
+            pageInfo { hasNextPage }
             nodes {
               ... on ProjectV2FieldCommon { id name }
             }
           }
           groupByFields(first: 20) {
+            pageInfo { hasNextPage }
             nodes {
               ... on ProjectV2FieldCommon { id name }
             }
           }
           sortByFields(first: 20) {
+            pageInfo { hasNextPage }
             nodes {
               direction
               field {
@@ -121,13 +124,14 @@ query OrgProjectDetails(
             }
           }
           verticalGroupByFields(first: 20) {
+            pageInfo { hasNextPage }
             nodes {
               ... on ProjectV2FieldCommon { id name }
             }
           }
         }
       }
-      statusUpdates(first: 50, after: $updatesAfter) {
+      statusUpdates(first: 25, after: $updatesAfter) {
         pageInfo { hasNextPage endCursor }
         nodes {
           id
@@ -145,11 +149,12 @@ query OrgProjectDetails(
 }
 """
 
+# Worst-case node count: 25 * (1 + 20 + 20 * 20 * 4) = 40,525 << 500,000 limit.
 _PROJECT_ITEMS_QUERY = """
 query OrgProjectItems($login: String!, $number: Int!, $itemsAfter: String) {
   organization(login: $login) {
     projectV2(number: $number) {
-      items(first: 100, after: $itemsAfter) {
+      items(first: 25, after: $itemsAfter) {
         pageInfo { hasNextPage endCursor }
         nodes {
           id
@@ -182,10 +187,14 @@ query OrgProjectItems($login: String!, $number: Int!, $itemsAfter: String) {
               createdAt
               updatedAt
               creator { login }
-              assignees(first: 50) { nodes { login } }
+              assignees(first: 20) {
+                pageInfo { hasNextPage }
+                nodes { login }
+              }
             }
           }
-          fieldValues(first: 50) {
+          fieldValues(first: 20) {
+            pageInfo { hasNextPage }
             nodes {
               __typename
               ... on ProjectV2ItemFieldTextValue {
@@ -214,11 +223,17 @@ query OrgProjectItems($login: String!, $number: Int!, $itemsAfter: String) {
                 field { ... on ProjectV2FieldCommon { id name dataType } }
               }
               ... on ProjectV2ItemFieldUserValue {
-                users(first: 20) { nodes { login } }
+                users(first: 20) {
+                  pageInfo { hasNextPage }
+                  nodes { login }
+                }
                 field { ... on ProjectV2FieldCommon { id name dataType } }
               }
               ... on ProjectV2ItemFieldLabelValue {
-                labels(first: 50) { nodes { name color } }
+                labels(first: 20) {
+                  pageInfo { hasNextPage }
+                  nodes { name color }
+                }
                 field { ... on ProjectV2FieldCommon { id name dataType } }
               }
               ... on ProjectV2ItemFieldMilestoneValue {
@@ -231,15 +246,20 @@ query OrgProjectItems($login: String!, $number: Int!, $itemsAfter: String) {
               }
               ... on ProjectV2ItemFieldPullRequestValue {
                 pullRequests(first: 20) {
+                  pageInfo { hasNextPage }
                   nodes { number repository { name owner { login } } }
                 }
                 field { ... on ProjectV2FieldCommon { id name dataType } }
               }
               ... on ProjectV2ItemFieldReviewerValue {
                 reviewers(first: 20) {
+                  pageInfo { hasNextPage }
                   nodes {
+                    __typename
                     ... on User { login }
                     ... on Team { slug }
+                    ... on Mannequin { login }
+                    ... on Bot { login }
                   }
                 }
                 field { ... on ProjectV2FieldCommon { id name dataType } }
@@ -254,25 +274,14 @@ query OrgProjectItems($login: String!, $number: Int!, $itemsAfter: String) {
 """
 
 
-def check_org_projects_permission(
-    installation: dict[str, Any],
-    *,
-    app_info: dict[str, Any] | None = None,
-    github_host: str = "github.com",
-) -> None:
-    """Fail loudly if an Organization installation lacks ``organization_projects``."""
-    if installation.get("account_type") != "Organization":
+def _assert_not_truncated(connection: dict[str, Any] | None, context: str) -> None:
+    if not connection:
         return
-    if not has_permission(
-        installation.get("permissions"), REQUIRED_ORG_PROJECTS_PERMISSION
-    ):
-        guidance = format_missing_permission_guidance(
-            REQUIRED_ORG_PROJECTS_PERMISSION,
-            installation,
-            app_info=app_info,
-            github_host=github_host,
+    if (connection.get("pageInfo") or {}).get("hasNextPage"):
+        raise RuntimeError(
+            f"GraphQL connection truncated ({context}): GitHub reported more pages "
+            "than fetched."
         )
-        raise PermissionError(guidance["message"])
 
 
 def normalize_field_definition(node: dict[str, Any]) -> dict[str, Any]:
@@ -316,7 +325,7 @@ def normalize_field_definition(node: dict[str, Any]) -> dict[str, Any]:
 
 
 def normalize_field_value(node: dict[str, Any]) -> dict[str, Any] | None:
-    """Normalize a ProjectV2ItemFieldValue union member."""
+    """Normalize a ProjectV2ItemFieldValue union member without silently dropping unknown types."""
     if not node:
         return None
     field = node.get("field") or {}
@@ -345,15 +354,19 @@ def normalize_field_value(node: dict[str, Any]) -> dict[str, Any] | None:
             "duration": node.get("duration"),
         }
     elif typename == "ProjectV2ItemFieldUserValue":
+        users_conn = node.get("users") or {}
+        _assert_not_truncated(users_conn, "ProjectV2ItemFieldUserValue.users")
         value = [
             {"login": u["login"]}
-            for u in (node.get("users") or {}).get("nodes", [])
+            for u in users_conn.get("nodes", [])
             if u and u.get("login")
         ]
     elif typename == "ProjectV2ItemFieldLabelValue":
+        labels_conn = node.get("labels") or {}
+        _assert_not_truncated(labels_conn, "ProjectV2ItemFieldLabelValue.labels")
         value = [
             {"name": lb.get("name"), "color": lb.get("color")}
-            for lb in (node.get("labels") or {}).get("nodes", [])
+            for lb in labels_conn.get("nodes", [])
             if lb
         ]
     elif typename == "ProjectV2ItemFieldMilestoneValue":
@@ -364,27 +377,46 @@ def normalize_field_value(node: dict[str, Any]) -> dict[str, Any] | None:
         owner = (repo.get("owner") or {}).get("login")
         value = {"owner": owner, "repo": repo.get("name")} if repo else None
     elif typename == "ProjectV2ItemFieldPullRequestValue":
+        prs_conn = node.get("pullRequests") or {}
+        _assert_not_truncated(prs_conn, "ProjectV2ItemFieldPullRequestValue.pullRequests")
         value = [
             {
                 "owner": ((pr.get("repository") or {}).get("owner") or {}).get("login"),
                 "repo": (pr.get("repository") or {}).get("name"),
                 "number": pr.get("number"),
             }
-            for pr in (node.get("pullRequests") or {}).get("nodes", [])
+            for pr in prs_conn.get("nodes", [])
             if pr
         ]
     elif typename == "ProjectV2ItemFieldReviewerValue":
+        rev_conn = node.get("reviewers") or {}
+        _assert_not_truncated(rev_conn, "ProjectV2ItemFieldReviewerValue.reviewers")
         reviewers = []
-        for rev in (node.get("reviewers") or {}).get("nodes", []):
+        for rev in rev_conn.get("nodes", []):
             if not rev:
                 continue
-            if rev.get("login"):
-                reviewers.append({"login": rev["login"]})
-            elif rev.get("slug"):
+            r_type = rev.get("__typename")
+            if rev.get("slug"):
                 reviewers.append({"team": rev["slug"]})
+            elif rev.get("login"):
+                entry = {"login": rev["login"]}
+                if r_type and r_type != "User":
+                    entry["type"] = r_type
+                reviewers.append(entry)
         value = reviewers
     else:
-        return None
+        logger.warning(
+            f"Preserving unknown ProjectV2 field value type '{typename}' "
+            f"for field '{field.get('name')}'"
+        )
+        raw = {k: v for k, v in node.items() if k not in ("__typename", "field")}
+        return {
+            "field_id": field.get("id"),
+            "field_name": field.get("name"),
+            "data_type": field.get("dataType"),
+            "typename": typename,
+            "value": raw,
+        }
 
     return {
         "field_id": field.get("id"),
@@ -396,23 +428,32 @@ def normalize_field_value(node: dict[str, Any]) -> dict[str, Any] | None:
 
 def normalize_project_view(node: dict[str, Any]) -> dict[str, Any]:
     """Normalize a ProjectV2View node."""
+    fields_conn = node.get("fields") or {}
+    group_conn = node.get("groupByFields") or {}
+    vgroup_conn = node.get("verticalGroupByFields") or {}
+    sort_conn = node.get("sortByFields") or {}
+    _assert_not_truncated(fields_conn, f"view#{node.get('number')}.fields")
+    _assert_not_truncated(group_conn, f"view#{node.get('number')}.groupByFields")
+    _assert_not_truncated(vgroup_conn, f"view#{node.get('number')}.verticalGroupByFields")
+    _assert_not_truncated(sort_conn, f"view#{node.get('number')}.sortByFields")
+
     visible = [
         {"id": f.get("id"), "name": f.get("name")}
-        for f in (node.get("fields") or {}).get("nodes", [])
+        for f in fields_conn.get("nodes", [])
         if f
     ]
     group_by = [
         {"id": f.get("id"), "name": f.get("name")}
-        for f in (node.get("groupByFields") or {}).get("nodes", [])
+        for f in group_conn.get("nodes", [])
         if f
     ]
     vertical_group_by = [
         {"id": f.get("id"), "name": f.get("name")}
-        for f in (node.get("verticalGroupByFields") or {}).get("nodes", [])
+        for f in vgroup_conn.get("nodes", [])
         if f
     ]
     sort_by = []
-    for entry in (node.get("sortByFields") or {}).get("nodes", []):
+    for entry in sort_conn.get("nodes", []):
         if not entry:
             continue
         f = entry.get("field") or {}
@@ -469,6 +510,8 @@ def normalize_project_item(node: dict[str, Any]) -> dict[str, Any]:
             "url": content.get("url"),
         }
     elif typename == "DraftIssue":
+        assignees_conn = content.get("assignees") or {}
+        _assert_not_truncated(assignees_conn, f"draft#{content.get('id')}.assignees")
         normalized_content = {
             "type": "DRAFT_ISSUE",
             "id": content.get("id"),
@@ -477,15 +520,17 @@ def normalize_project_item(node: dict[str, Any]) -> dict[str, Any]:
             "creator": normalize_user(content.get("creator")),
             "assignees": [
                 {"login": a["login"]}
-                for a in (content.get("assignees") or {}).get("nodes", [])
+                for a in assignees_conn.get("nodes", [])
                 if a and a.get("login")
             ],
             "created_at": normalize_timestamp(content.get("createdAt")),
             "updated_at": normalize_timestamp(content.get("updatedAt")),
         }
 
+    fv_conn = node.get("fieldValues") or {}
+    _assert_not_truncated(fv_conn, f"item#{node.get('id')}.fieldValues")
     field_values = []
-    for fv in (node.get("fieldValues") or {}).get("nodes", []):
+    for fv in fv_conn.get("nodes", []):
         normalized_fv = normalize_field_value(fv)
         if normalized_fv is not None:
             field_values.append(normalized_fv)
@@ -609,8 +654,9 @@ def backup_org_projects(
 ) -> dict[str, Any]:
     """Back up all Projects v2 for an Organization installation.
 
-    Writes ``{output_directory}/{owner}/projects/{number}.json`` atomically and
-    skips unchanged projects when ``updated_at`` and ``schema_version`` match.
+    Missing ``organization_projects: read`` is recorded as an open gap in
+    ``{output_directory}/{owner}/gaps.json`` (D12). Per-project failures are
+    isolated so one broken project never aborts the org's remaining projects.
     """
     account_type = installation.get("account_type")
     login = installation.get("account_login", "unknown")
@@ -621,9 +667,12 @@ def backup_org_projects(
             f"Skipping Projects v2 for {account_type} '{login}': "
             "GitHub App installation tokens can only read organization-owned Projects v2."
         )
-        return {"total": 0, "skipped": 0}
+        return {"total": 0, "skipped": 0, "failed": []}
 
+    account_dir = Path(output_directory) / login
+    gap_record = GapRecord(account_dir)
     resolved_app_info = app_info or installation.get("app_info")
+
     if not has_permission(
         installation.get("permissions"), REQUIRED_ORG_PROJECTS_PERMISSION
     ):
@@ -633,14 +682,22 @@ def backup_org_projects(
             app_info=resolved_app_info,
             github_host=github_host,
         )
-        if should_fail_on_missing_permission(
-            args, getattr(args, "include_projects", False)
-        ):
-            raise PermissionError(guidance["message"])
         logger.warning(
             f"Skipping Projects v2 for organization '{login}': {guidance['message']}"
         )
-        return {"total": 0, "skipped": 0, "permission_warnings": [guidance]}
+        gap_record.upsert(
+            "permission",
+            REQUIRED_ORG_PROJECTS_PERMISSION,
+            gap_class="open",
+            reason="not_approved",
+            detail=guidance["message"],
+            links={
+                "app_permissions_url": guidance.get("app_permissions_url"),
+                "installation_url": guidance.get("installation_url"),
+            },
+        )
+        gap_record.save()
+        return {"total": 0, "skipped": 0, "failed": []}
 
     projects_list: list[dict[str, Any]] = []
     cursor: str | None = None
@@ -669,8 +726,9 @@ def backup_org_projects(
         else:
             break
 
-    projects_dir = Path(output_directory) / login / "projects"
+    projects_dir = account_dir / "projects"
     skipped = 0
+    failed: list[dict[str, str]] = []
 
     for node in projects_list:
         number = node["number"]
@@ -684,33 +742,41 @@ def backup_org_projects(
             skipped += 1
             continue
 
-        fields, views, status_updates = _fetch_project_details(
-            login, number, installation_id, graphql_fn
-        )
-        items = _fetch_project_items(login, number, installation_id, graphql_fn)
+        try:
+            fields, views, status_updates = _fetch_project_details(
+                login, number, installation_id, graphql_fn
+            )
+            items = _fetch_project_items(login, number, installation_id, graphql_fn)
 
-        project_doc = {
-            "schema_version": SCHEMA_VERSION,
-            "id": node.get("id"),
-            "number": number,
-            "owner": login,
-            "title": node.get("title"),
-            "short_description": node.get("shortDescription"),
-            "readme": node.get("readme"),
-            "public": node.get("public", False),
-            "closed": node.get("closed", False),
-            "created_at": normalize_timestamp(node.get("createdAt")),
-            "updated_at": updated_at,
-            "url": node.get("url"),
-            "fields": fields,
-            "views": views,
-            "status_updates": status_updates,
-            "items": items,
-        }
-        atomic_write_json(project_file, project_doc)
+            project_doc = {
+                "schema_version": SCHEMA_VERSION,
+                "id": node.get("id"),
+                "number": number,
+                "owner": login,
+                "title": node.get("title"),
+                "short_description": node.get("shortDescription"),
+                "readme": node.get("readme"),
+                "public": node.get("public", False),
+                "closed": node.get("closed", False),
+                "created_at": normalize_timestamp(node.get("createdAt")),
+                "updated_at": updated_at,
+                "url": node.get("url"),
+                "fields": fields,
+                "views": views,
+                "status_updates": status_updates,
+                "items": items,
+            }
+            atomic_write_json(project_file, project_doc)
+        except Exception as exc:
+            logger.error(f"Failed to back up project {login}#{number}: {exc}")
+            failed.append({"account": f"{login}#{number}", "error": str(exc)})
+
+    # Permission succeeded — clear any prior not_approved gap for Projects v2.
+    gap_record.remove("permission", REQUIRED_ORG_PROJECTS_PERMISSION)
+    gap_record.save()
 
     logger.info(
-        f"Backed up {len(projects_list)} project(s) for organization '{login}' "
-        f"({skipped} skipped unchanged)"
+        f"Backed up {len(projects_list) - len(failed)}/{len(projects_list)} "
+        f"project(s) for organization '{login}' ({skipped} skipped unchanged)"
     )
-    return {"total": len(projects_list), "skipped": skipped}
+    return {"total": len(projects_list), "skipped": skipped, "failed": failed}

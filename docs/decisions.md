@@ -314,3 +314,30 @@ architect's reading.
 - **Consequences:** a review done in a session and never posted does
   not count; posting it is one comment.
 - **Evidence:** `docs/principles/ai-working-process.md`, `AGENTS.md`.
+
+## D16: Self-describing full metadata export (`schema_version: 2`) (provisional, 2026-12-18)
+
+- **Status:** provisional (pending merge to `main`, per D15)
+- **Context:** the maintainer uses a GitHub repository and Projects v2
+  as a company-wide task and project management tool and wants the
+  nightly backup to double as a complete, self-consistent export that
+  another AI agent or script can import elsewhere or restore into
+  GitHub (within GitHub API limits) without duplicating gigabytes of
+  data into a second format.
+- **Decision:** the incremental backup directory is itself the export
+  (`schema_version: 2`), documented at its root by
+  `export-format.json` (generated from a single source of truth shared
+  with the writers). It adds organization Projects v2, repository
+  discussions (with paginated replies), enriched issue/PR metadata
+  (sub-issues, issue types, reactions, reviews, project memberships),
+  and D13-compliant user-attachment mirroring. Every versioned item
+  tracks `fetched_parts` and stores `null` (never `[]`) for parts not
+  fetched so narrow-flag runs preserve existing sub-resources and newly
+  approved scopes backfill unchanged items automatically.
+- **Consequences:** existing v1 backups refresh each item once to
+  populate v2 fields, then resume fast incremental skips. Missing
+  permissions or unfetchable attachments are handled uniformly through
+  the D12 gap model (`gaps.json`, `degraded` status, run log, and
+  overview) rather than ad-hoc warning lists.
+- **Evidence:** `docs/design/full-export-format.md`,
+  `docs/design/gaps-and-status.md`, PR 16.

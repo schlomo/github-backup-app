@@ -1,4 +1,4 @@
-"""GitHub App permission checks, deep links, and soft-migration guidance."""
+"""GitHub App permission checks and two-step upgrade deep links (D12)."""
 
 from typing import Any
 
@@ -7,12 +7,14 @@ PERMISSION_LABELS: dict[str, str] = {
     "discussions": "Repository permissions -> Discussions: Read",
 }
 
+_GRANTED_LEVELS = frozenset({"read", "write", "admin"})
+
 
 def has_permission(permissions: dict[str, Any] | None, name: str) -> bool:
-    """Return True when ``permissions`` grants read/write for ``name`` (or is unknown)."""
+    """Return True when ``permissions`` grants read/write/admin for ``name`` (or is unknown)."""
     if permissions is None:
         return True
-    return permissions.get(name) in ("read", "write")
+    return permissions.get(name) in _GRANTED_LEVELS
 
 
 def build_app_permissions_url(
@@ -52,18 +54,6 @@ def build_installation_url(
     return f"https://{github_host}/settings/installations/{installation_id}"
 
 
-def should_fail_on_missing_permission(args: Any, explicit_flag: bool) -> bool:
-    """Decide whether a missing permission fails loudly or degrades gracefully.
-
-    - Passing an explicit feature flag (e.g. ``--projects``, ``--discussions``)
-      or ``--strict-permissions`` fails loudly.
-    - Running ``--all`` alone degrades gracefully: skips only the unapproved
-      resource, logs a loud warning with deep links, and records it in
-      ``status.json`` so existing backups keep succeeding during rollout.
-    """
-    return bool(explicit_flag or getattr(args, "strict_permissions", False))
-
-
 def format_missing_permission_guidance(
     permission: str,
     installation: dict[str, Any],
@@ -84,7 +74,7 @@ def format_missing_permission_guidance(
             message = (
                 f"Account '{account}' has not approved GitHub App permission "
                 f"'{permission}: read' ({label}) yet. "
-                f"Approve the permission update here: {install_url or '(open GitHub App installation settings)'}"
+                f"Approve: {install_url or '(open GitHub App installation settings)'}"
             )
         else:
             state = "app_missing_permission"
@@ -92,16 +82,15 @@ def format_missing_permission_guidance(
             message = (
                 f"GitHub App '{app_slug}' does not request '{permission}: read' "
                 f"({label}) yet. "
-                f"Step 1: Add the permission on the App -> {app_url or '(open GitHub App settings)'}. "
-                f"Step 2: Approve the update on '{account}' -> {install_url or '(open installation settings)'}"
+                f"Step 1: {app_url or '(open GitHub App settings)'} | "
+                f"Step 2: {install_url or '(open installation settings)'}"
             )
     else:
         state = "unknown_app_state"
         message = (
             f"Account '{account}' installation is missing GitHub App permission "
             f"'{permission}: read' ({label}). "
-            f"Add it in your GitHub App permissions settings, then approve the update on "
-            f"'{account}': {install_url or '(open installation settings)'}"
+            f"Approve: {install_url or '(open installation settings)'}"
         )
 
     return {
@@ -121,7 +110,7 @@ def collect_plan_permission_warnings(
     app_info: dict[str, Any] | None = None,
     github_host: str = "github.com",
 ) -> list[dict[str, Any]]:
-    """Return all missing-permission guidance entries for ``--dry-run`` reporting."""
+    """Return missing-permission guidance entries for ``--dry-run`` reporting."""
     want_projects = getattr(args, "include_projects", False) or getattr(
         args, "include_everything", False
     )

@@ -1,14 +1,153 @@
-"""Self-describing export format contract and shared JSON helpers."""
+"""Self-describing export format contract and shared JSON helpers (D16)."""
 
 import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 SCHEMA_VERSION = 2
 EXPORT_FORMAT_FILENAME = "export-format.json"
 PROJECT_URL = "https://github.com/schlomo/github-backup-app"
+
+# Single source of truth for entity field lists used by writers and export-format.json.
+ENTITY_FIELDS: dict[str, list[str]] = {
+    "project_v2": [
+        "schema_version",
+        "id",
+        "number",
+        "owner",
+        "title",
+        "short_description",
+        "readme",
+        "public",
+        "closed",
+        "created_at",
+        "updated_at",
+        "url",
+        "fields",
+        "views",
+        "status_updates",
+        "items",
+    ],
+    "issue": [
+        "schema_version",
+        "fetched_parts",
+        "id",
+        "number",
+        "title",
+        "body",
+        "state",
+        "state_reason",
+        "created_at",
+        "updated_at",
+        "closed_at",
+        "url",
+        "user",
+        "assignees",
+        "labels",
+        "milestone",
+        "issue_type",
+        "parent",
+        "sub_issues",
+        "locked",
+        "active_lock_reason",
+        "reactions",
+        "project_items",
+        "comments",
+        "comment_data",
+        "event_data",
+    ],
+    "pull_request": [
+        "schema_version",
+        "fetched_parts",
+        "id",
+        "number",
+        "title",
+        "body",
+        "state",
+        "draft",
+        "head_ref",
+        "base_ref",
+        "created_at",
+        "updated_at",
+        "closed_at",
+        "merged_at",
+        "url",
+        "user",
+        "assignees",
+        "requested_reviewers",
+        "labels",
+        "milestone",
+        "reviews",
+        "reactions",
+        "project_items",
+        "comment_regular_data",
+        "comment_data",
+        "commit_data",
+        "additions",
+        "deletions",
+        "changed_files",
+        "merged",
+        "mergeable",
+        "rebaseable",
+        "merge_commit_sha",
+        "commits",
+    ],
+    "discussion": [
+        "schema_version",
+        "fetched_parts",
+        "id",
+        "number",
+        "title",
+        "body",
+        "url",
+        "created_at",
+        "updated_at",
+        "closed",
+        "closed_at",
+        "state_reason",
+        "locked",
+        "active_lock_reason",
+        "upvote_count",
+        "author",
+        "category",
+        "labels",
+        "reactions",
+        "answer_id",
+        "answer_chosen_at",
+        "answer_chosen_by",
+        "comments",
+    ],
+    "milestone": [
+        "schema_version",
+        "number",
+        "title",
+        "description",
+        "state",
+        "created_at",
+        "updated_at",
+        "closed_at",
+        "due_on",
+        "open_issues",
+        "closed_issues",
+    ],
+    "label": ["name", "color", "description"],
+    "release": [
+        "tag_name",
+        "name",
+        "body",
+        "created_at",
+        "published_at",
+        "updated_at",
+        "prerelease",
+        "draft",
+        "assets",
+        "assets_url",
+    ],
+    "attachment_index": ["schema_version", "files"],
+    "gap_record": ["schema_version", "gaps"],
+}
 
 
 def normalize_timestamp(value: str | None) -> str | None:
@@ -80,15 +219,11 @@ def is_schema_current(
     path: str | Path,
     api_updated_at: str | None,
     *,
+    required_parts: Iterable[str] | None = None,
     schema_version: int = SCHEMA_VERSION,
     force_full: bool = False,
 ) -> bool:
-    """Return True when the stored JSON matches ``schema_version`` and ``api_updated_at``.
-
-    Legacy files without ``schema_version`` (or with an older version) always
-    return False so upgrading ``github-backup-app`` automatically refreshes each
-    item once without requiring ``--force-full``.
-    """
+    """Return True when stored JSON matches ``schema_version``, ``api_updated_at``, and ``required_parts``."""
     if force_full or not api_updated_at:
         return False
     stored = read_json_file(path)
@@ -97,8 +232,40 @@ def is_schema_current(
     stored_version = stored.get("schema_version")
     if not isinstance(stored_version, int) or stored_version < schema_version:
         return False
+    if required_parts is not None:
+        stored_parts = stored.get("fetched_parts")
+        if not isinstance(stored_parts, list):
+            return False
+        if not set(required_parts).issubset(set(stored_parts)):
+            return False
     stored_updated_at = stored.get("updated_at")
     return isinstance(stored_updated_at, str) and stored_updated_at >= api_updated_at
+
+
+def merge_preserved_parts(
+    existing_path: str | Path,
+    new_item: dict[str, Any],
+    part_to_fields: dict[str, list[str]],
+) -> dict[str, Any]:
+    """Preserve already-fetched sub-resource fields when re-writing with narrower flags."""
+    stored = read_json_file(existing_path)
+    if not stored:
+        return new_item
+
+    merged_parts = set(new_item.get("fetched_parts") or [])
+    stored_parts = set(stored.get("fetched_parts") or [])
+
+    for part, fields in part_to_fields.items():
+        if part in merged_parts:
+            continue
+        if part in stored_parts or any(stored.get(f) is not None for f in fields):
+            for field in fields:
+                if field in stored and stored[field] is not None:
+                    new_item[field] = stored[field]
+            merged_parts.add(part)
+
+    new_item["fetched_parts"] = sorted(merged_parts)
+    return new_item
 
 
 def build_export_format_document(tool_version: str) -> dict[str, Any]:
@@ -111,17 +278,22 @@ def build_export_format_document(tool_version: str) -> dict[str, Any]:
         "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "directory_layout": {
             "status": "status.json",
+            "run_log": "last-run.log",
             "export_format": EXPORT_FORMAT_FILENAME,
+            "account_gaps": "{owner}/gaps.json",
             "org_projects": "{owner}/projects/{project_number}.json",
             "repo_metadata": "{owner}/repositories/{repo}/repo.json",
+            "repo_gaps": "{owner}/repositories/{repo}/gaps.json",
             "repo_git_mirror": "{owner}/repositories/{repo}/repository/",
             "repo_wiki_mirror": "{owner}/repositories/{repo}/wiki/",
             "repo_labels": "{owner}/repositories/{repo}/labels/labels.json",
+            "repo_hooks": "{owner}/repositories/{repo}/hooks/hooks.json",
             "repo_milestones": "{owner}/repositories/{repo}/milestones/{number}.json",
             "repo_issues": "{owner}/repositories/{repo}/issues/{number}.json",
             "repo_pulls": "{owner}/repositories/{repo}/pulls/{number}.json",
             "repo_discussions": "{owner}/repositories/{repo}/discussions/{number}.json",
             "repo_releases": "{owner}/repositories/{repo}/releases/{tag}.json",
+            "repo_release_assets": "{owner}/repositories/{repo}/releases/{tag}/",
             "repo_attachments_index": "{owner}/repositories/{repo}/attachments/index.json",
             "repo_attachments_dir": "{owner}/repositories/{repo}/attachments/",
         },
@@ -148,10 +320,12 @@ def build_export_format_document(tool_version: str) -> dict[str, Any]:
                 ),
             },
             "attachments": {
-                "key": "original_url",
+                "key": "canonical_url",
                 "description": (
-                    "Markdown bodies keep original GitHub URLs untouched; "
-                    "attachments/index.json maps each URL to its local file and sha256."
+                    "Markdown bodies keep original URLs untouched; "
+                    "attachments/index.json maps each canonical upload URL (query "
+                    "stripped) to its local file and sha256; unfetched uploads are "
+                    "recorded in gaps.json."
                 ),
             },
         },
@@ -159,149 +333,46 @@ def build_export_format_document(tool_version: str) -> dict[str, Any]:
             "project_v2": {
                 "path": "{owner}/projects/{project_number}.json",
                 "scope": "organization",
-                "fields": [
-                    "schema_version",
-                    "id",
-                    "number",
-                    "owner",
-                    "title",
-                    "short_description",
-                    "readme",
-                    "public",
-                    "closed",
-                    "created_at",
-                    "updated_at",
-                    "url",
-                    "fields",
-                    "views",
-                    "status_updates",
-                    "items",
-                ],
+                "fields": list(ENTITY_FIELDS["project_v2"]),
             },
             "issue": {
                 "path": "{owner}/repositories/{repo}/issues/{number}.json",
-                "fields": [
-                    "schema_version",
-                    "id",
-                    "number",
-                    "title",
-                    "body",
-                    "state",
-                    "state_reason",
-                    "created_at",
-                    "updated_at",
-                    "closed_at",
-                    "url",
-                    "user",
-                    "assignees",
-                    "labels",
-                    "milestone",
-                    "issue_type",
-                    "parent",
-                    "sub_issues",
-                    "locked",
-                    "active_lock_reason",
-                    "reactions",
-                    "project_items",
-                    "comments",
-                    "comment_data",
-                    "event_data",
-                ],
+                "fields": list(ENTITY_FIELDS["issue"]),
+                "unfetched_part_value": None,
             },
             "pull_request": {
                 "path": "{owner}/repositories/{repo}/pulls/{number}.json",
-                "fields": [
-                    "schema_version",
-                    "id",
-                    "number",
-                    "title",
-                    "body",
-                    "state",
-                    "draft",
-                    "head_ref",
-                    "base_ref",
-                    "created_at",
-                    "updated_at",
-                    "closed_at",
-                    "merged_at",
-                    "url",
-                    "user",
-                    "assignees",
-                    "requested_reviewers",
-                    "labels",
-                    "milestone",
-                    "reviews",
-                    "reactions",
-                    "project_items",
-                    "comment_regular_data",
-                    "comment_data",
-                    "commit_data",
-                ],
+                "fields": list(ENTITY_FIELDS["pull_request"]),
+                "unfetched_part_value": None,
             },
             "discussion": {
                 "path": "{owner}/repositories/{repo}/discussions/{number}.json",
-                "fields": [
-                    "schema_version",
-                    "id",
-                    "number",
-                    "title",
-                    "body",
-                    "url",
-                    "created_at",
-                    "updated_at",
-                    "closed",
-                    "closed_at",
-                    "state_reason",
-                    "locked",
-                    "active_lock_reason",
-                    "upvote_count",
-                    "author",
-                    "category",
-                    "labels",
-                    "reactions",
-                    "answer_id",
-                    "answer_chosen_at",
-                    "answer_chosen_by",
-                    "comments",
-                ],
+                "fields": list(ENTITY_FIELDS["discussion"]),
+                "unfetched_part_value": None,
             },
             "milestone": {
                 "path": "{owner}/repositories/{repo}/milestones/{number}.json",
-                "fields": [
-                    "schema_version",
-                    "number",
-                    "title",
-                    "description",
-                    "state",
-                    "created_at",
-                    "updated_at",
-                    "closed_at",
-                    "due_on",
-                    "open_issues",
-                    "closed_issues",
-                ],
+                "fields": list(ENTITY_FIELDS["milestone"]),
             },
             "label": {
                 "path": "{owner}/repositories/{repo}/labels/labels.json",
-                "fields": ["name", "color", "description"],
+                "fields": list(ENTITY_FIELDS["label"]),
+            },
+            "hook": {
+                "path": "{owner}/repositories/{repo}/hooks/hooks.json",
+                "description": "Raw GitHub REST webhook payloads.",
             },
             "release": {
                 "path": "{owner}/repositories/{repo}/releases/{tag}.json",
-                "fields": [
-                    "tag_name",
-                    "name",
-                    "body",
-                    "created_at",
-                    "published_at",
-                    "updated_at",
-                    "prerelease",
-                    "draft",
-                    "assets",
-                ],
+                "fields": list(ENTITY_FIELDS["release"]),
             },
             "attachment_index": {
                 "path": "{owner}/repositories/{repo}/attachments/index.json",
-                "fields": ["schema_version", "files", "missing"],
+                "fields": list(ENTITY_FIELDS["attachment_index"]),
+            },
+            "gap_record": {
+                "path": "{owner}/gaps.json and {owner}/repositories/{repo}/gaps.json",
+                "fields": list(ENTITY_FIELDS["gap_record"]),
             },
             "repository_mirror": {
                 "path": "{owner}/repositories/{repo}/repository/",
@@ -324,10 +395,14 @@ def build_export_format_document(tool_version: str) -> dict[str, Any]:
                 "personal user-owned Projects v2."
             ),
             (
+                "An unfetched part of an issue, pull request, or discussion is "
+                "stored as null and omitted from fetched_parts; never treat null "
+                "as an empty list."
+            ),
+            (
                 "Attachment URLs inside markdown bodies are preserved verbatim; "
-                "importers should consult attachments/index.json ('files' for "
-                "downloaded assets, 'missing' for dead/inaccessible 403/404/410 "
-                "URLs) to upload local files and rewrite links."
+                "importers should consult attachments/index.json for downloaded "
+                "files and gaps.json for open or permanent attachment gaps."
             ),
         ],
     }

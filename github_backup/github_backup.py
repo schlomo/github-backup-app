@@ -52,19 +52,25 @@ except ImportError:
 
 from github_backup.attachments import (
     AttachmentHTTPError,
+    AttachmentRateLimitError,
+    AttachmentTooLargeError,
+    DEFAULT_MAX_ATTACHMENT_MB,
     backup_attachments,
-    collect_urls_from_repo_backup,
+    collect_attachments_from_repo_backup,
 )
 from github_backup.discussions import backup_discussions
 from github_backup.export_format import (
     SCHEMA_VERSION,
     atomic_write_json,
     is_schema_current,
+    merge_preserved_parts,
     normalize_reactions,
     normalize_timestamp,
     normalize_user,
+    read_json_file,
     write_export_format_file,
 )
+from github_backup.gaps import GapRecord
 from github_backup.permissions import (
     collect_plan_permission_warnings,
     has_permission,
@@ -215,35 +221,49 @@ def _read_previous_last_success(path):
     return None
 
 
+def _read_previous_last_ok(path):
+    """Return the ``last_ok_at`` value from an existing status file."""
+    previous = read_json_file(path)
+    if not previous:
+        return None
+    if previous.get("last_ok_at"):
+        return previous["last_ok_at"]
+    if previous.get("status") in ("success", "degraded"):
+        return previous.get("finished_at") or previous.get("timestamp")
+    return previous.get("last_success_at")
+
+
 def write_status_file(output_directory, status, started_at, stats=None, error=None):
     """Write a machine-readable status file to the root of the backup directory.
 
-    The file is intended for monitoring: it always contains at least ``status``
-    and ``finished_at`` fields, plus summary statistics about the run. It is
-    written atomically so monitoring never observes a half-written file.
-
-    Returns the path written, or ``None`` if it could not be written.
+    ``last_success_at`` advances only on ``success``; ``last_ok_at`` advances on
+    both ``success`` and ``degraded`` (D12).
     """
     finished_at = datetime.now(timezone.utc)
+    finished_iso = finished_at.isoformat().replace("+00:00", "Z")
     path = os.path.join(output_directory, STATUS_FILENAME)
 
-    # Carry forward the timestamp of the last fully successful run. This lets a
-    # monitor alert on "the last good backup is too old" even when more recent
-    # runs keep failing - the exact situation that previously went unnoticed
-    # for months.
     if status == "success":
-        last_success_at = finished_at.isoformat()
+        last_success_at = finished_iso
     else:
         last_success_at = _read_previous_last_success(path)
 
+    if status in ("success", "degraded"):
+        last_ok_at = finished_iso
+    else:
+        last_ok_at = _read_previous_last_ok(path)
+
     status_data = {
         "status": status,
-        "started_at": started_at.isoformat() if started_at else None,
-        "finished_at": finished_at.isoformat(),
+        "started_at": (
+            started_at.isoformat().replace("+00:00", "Z") if started_at else None
+        ),
+        "finished_at": finished_iso,
         "duration_seconds": (
             round((finished_at - started_at).total_seconds(), 3) if started_at else None
         ),
         "last_success_at": last_success_at,
+        "last_ok_at": last_ok_at,
         "tool": "github-backup-app",
         "url": PROJECT_URL,
         "version": VERSION,
@@ -290,12 +310,16 @@ def read_json_field(path, field, default=None):
     return default
 
 
-def is_item_unchanged(item_file, api_updated_at, force_full=False):
-    """Return True if the on-disk JSON for an item matches the current schema
-    version and already covers its latest update, so its expensive sub-resources
-    do not need to be re-fetched.
-    """
-    return is_schema_current(item_file, api_updated_at, force_full=force_full)
+def is_item_unchanged(
+    item_file, api_updated_at, force_full=False, required_parts=None
+):
+    """Return True if the on-disk JSON matches schema_version, updated_at, and required_parts."""
+    return is_schema_current(
+        item_file,
+        api_updated_at,
+        required_parts=required_parts,
+        force_full=force_full,
+    )
 
 
 def get_github_graphql_url(args):
@@ -312,6 +336,14 @@ def _graphql_user(node):
     return normalize_user(node.get("author"))
 
 
+def _assert_graphql_not_truncated(connection, context):
+    if connection and (connection.get("pageInfo") or {}).get("hasNextPage"):
+        raise RuntimeError(
+            f"GraphQL connection truncated ({context}): GitHub reported more pages "
+            "than fetched."
+        )
+
+
 def _graphql_issue_ref(node):
     if not node:
         return None
@@ -323,9 +355,13 @@ def _graphql_issue_ref(node):
     }
 
 
-def _graphql_project_items(node):
+def _graphql_project_items(node, context="projectItems"):
+    conn = node.get("projectItems")
+    if conn is None:
+        return None
+    _assert_graphql_not_truncated(conn, context)
     items = []
-    for item in (node.get("projectItems") or {}).get("nodes", []):
+    for item in conn.get("nodes", []):
         if not item:
             continue
         project = item.get("project") or {}
@@ -341,24 +377,31 @@ def _graphql_project_items(node):
     return items
 
 
-def _graphql_issue_to_rest(node):
+def _graphql_issue_to_rest(node, include_projects=False):
+    num = node["number"]
+    labels_conn = node.get("labels") or {}
+    assignees_conn = node.get("assignees") or {}
+    sub_conn = node.get("subIssues") or {}
+    _assert_graphql_not_truncated(labels_conn, f"issue#{num}.labels")
+    _assert_graphql_not_truncated(assignees_conn, f"issue#{num}.assignees")
+    _assert_graphql_not_truncated(sub_conn, f"issue#{num}.subIssues")
+
     labels = [
         {"name": label["name"], "color": label.get("color")}
-        for label in (node.get("labels") or {}).get("nodes", [])
+        for label in labels_conn.get("nodes", [])
         if label
     ]
     assignees = [
         {"login": user["login"]}
-        for user in (node.get("assignees") or {}).get("nodes", [])
+        for user in assignees_conn.get("nodes", [])
         if user and user.get("login")
     ]
     milestone = node.get("milestone")
-    milestone_data = None
-    if milestone:
-        milestone_data = {
-            "number": milestone.get("number"),
-            "title": milestone.get("title"),
-        }
+    milestone_data = (
+        {"number": milestone.get("number"), "title": milestone.get("title")}
+        if milestone
+        else None
+    )
     issue_type = node.get("issueType")
     issue_type_data = (
         {
@@ -372,16 +415,23 @@ def _graphql_issue_to_rest(node):
     )
     sub_issues = [
         ref
-        for ref in (
-            _graphql_issue_ref(sub)
-            for sub in (node.get("subIssues") or {}).get("nodes", [])
-        )
+        for ref in (_graphql_issue_ref(sub) for sub in sub_conn.get("nodes", []))
         if ref is not None
     ]
+    fetched_parts = ["core"]
+    if include_projects:
+        project_items = _graphql_project_items(node, f"issue#{num}.projectItems")
+        if project_items is None:
+            project_items = []
+        fetched_parts.append("project_items")
+    else:
+        project_items = None
+
     return {
         "schema_version": SCHEMA_VERSION,
+        "fetched_parts": sorted(fetched_parts),
         "id": node.get("id"),
-        "number": node["number"],
+        "number": num,
         "title": node.get("title"),
         "body": node.get("body"),
         "state": (node.get("state") or "").lower(),
@@ -400,29 +450,45 @@ def _graphql_issue_to_rest(node):
         "locked": node.get("locked", False),
         "active_lock_reason": node.get("activeLockReason"),
         "reactions": normalize_reactions(node.get("reactionGroups")),
-        "project_items": _graphql_project_items(node),
+        "project_items": project_items,
         "comments": (node.get("comments") or {}).get("totalCount", 0),
+        "comment_data": None,
+        "event_data": None,
     }
 
 
-def _graphql_pull_to_rest(node, include_details=False):
+def _graphql_pull_to_rest(node, include_details=False, include_projects=False):
+    num = node["number"]
+    labels_conn = node.get("labels") or {}
+    assignees_conn = node.get("assignees") or {}
+    req_conn = node.get("reviewRequests") or {}
+    rev_conn = node.get("reviews") or {}
+    _assert_graphql_not_truncated(labels_conn, f"pull#{num}.labels")
+    _assert_graphql_not_truncated(assignees_conn, f"pull#{num}.assignees")
+    _assert_graphql_not_truncated(req_conn, f"pull#{num}.reviewRequests")
+    _assert_graphql_not_truncated(rev_conn, f"pull#{num}.reviews")
+
     labels = [
         {"name": label["name"], "color": label.get("color")}
-        for label in (node.get("labels") or {}).get("nodes", [])
+        for label in labels_conn.get("nodes", [])
         if label
     ]
     assignees = [
         {"login": user["login"]}
-        for user in (node.get("assignees") or {}).get("nodes", [])
+        for user in assignees_conn.get("nodes", [])
         if user and user.get("login")
     ]
     requested_reviewers = []
-    for req in (node.get("reviewRequests") or {}).get("nodes", []):
+    for req in req_conn.get("nodes", []):
         reviewer = (req or {}).get("requestedReviewer") or {}
-        if reviewer.get("login"):
-            requested_reviewers.append({"login": reviewer["login"]})
-        elif reviewer.get("slug"):
+        r_type = reviewer.get("__typename")
+        if reviewer.get("slug"):
             requested_reviewers.append({"team": reviewer["slug"]})
+        elif reviewer.get("login"):
+            entry = {"login": reviewer["login"]}
+            if r_type and r_type != "User":
+                entry["type"] = r_type
+            requested_reviewers.append(entry)
     milestone = node.get("milestone")
     milestone_data = (
         {"number": milestone.get("number"), "title": milestone.get("title")}
@@ -438,13 +504,23 @@ def _graphql_pull_to_rest(node, include_details=False):
             "submitted_at": _graphql_timestamp(rev.get("submittedAt")),
             "url": rev.get("url"),
         }
-        for rev in (node.get("reviews") or {}).get("nodes", [])
+        for rev in rev_conn.get("nodes", [])
         if rev
     ]
+    fetched_parts = ["core"]
+    if include_projects:
+        project_items = _graphql_project_items(node, f"pull#{num}.projectItems")
+        if project_items is None:
+            project_items = []
+        fetched_parts.append("project_items")
+    else:
+        project_items = None
+
     data = {
         "schema_version": SCHEMA_VERSION,
+        "fetched_parts": sorted(fetched_parts),
         "id": node.get("id"),
-        "number": node["number"],
+        "number": num,
         "title": node.get("title"),
         "body": node.get("body"),
         "state": (node.get("state") or "").lower(),
@@ -463,9 +539,14 @@ def _graphql_pull_to_rest(node, include_details=False):
         "milestone": milestone_data,
         "reviews": reviews,
         "reactions": normalize_reactions(node.get("reactionGroups")),
-        "project_items": _graphql_project_items(node),
+        "project_items": project_items,
+        "comment_regular_data": None,
+        "comment_data": None,
+        "commit_data": None,
     }
     if include_details:
+        fetched_parts.append("details")
+        data["fetched_parts"] = sorted(fetched_parts)
         data.update(
             {
                 "additions": node.get("additions"),
@@ -506,8 +587,12 @@ def _graphql_label_to_rest(node):
 
 
 def _graphql_release_to_rest(node):
+    assets_conn = node.get("releaseAssets") or {}
+    _assert_graphql_not_truncated(
+        assets_conn, f"release#{node.get('tagName')}.releaseAssets"
+    )
     assets = []
-    for asset in (node.get("releaseAssets") or {}).get("nodes", []):
+    for asset in assets_conn.get("nodes", []):
         assets.append(
             {
                 "name": asset.get("name"),
@@ -538,6 +623,7 @@ def _build_repo_metadata_graphql_query(fetch):
     if fetch.get("projects"):
         project_items_fragment = """
                 projectItems(first: 20) {
+                  pageInfo { hasNextPage }
                   nodes {
                     id
                     project {
@@ -565,13 +651,20 @@ def _build_repo_metadata_graphql_query(fetch):
                 createdAt updatedAt closedAt url
                 locked activeLockReason
                 author {{ login }}
-                assignees(first: 100) {{ nodes {{ login }} }}
+                assignees(first: 50) {{
+                  pageInfo {{ hasNextPage }}
+                  nodes {{ login }}
+                }}
                 comments {{ totalCount }}
-                labels(first: 100) {{ nodes {{ name color }} }}
+                labels(first: 50) {{
+                  pageInfo {{ hasNextPage }}
+                  nodes {{ name color }}
+                }}
                 milestone {{ number title }}
                 issueType {{ id name description color }}
                 parent {{ number repository {{ name owner {{ login }} }} }}
-                subIssues(first: 100) {{
+                subIssues(first: 50) {{
+                  pageInfo {{ hasNextPage }}
                   nodes {{ number repository {{ name owner {{ login }} }} }}
                 }}
                 reactionGroups {{ content reactors {{ totalCount }} }}
@@ -599,18 +692,29 @@ def _build_repo_metadata_graphql_query(fetch):
                 id number title body state isDraft headRefName baseRefName
                 createdAt updatedAt closedAt mergedAt url
                 author {{ login }}
-                assignees(first: 100) {{ nodes {{ login }} }}
-                reviewRequests(first: 100) {{
+                assignees(first: 50) {{
+                  pageInfo {{ hasNextPage }}
+                  nodes {{ login }}
+                }}
+                reviewRequests(first: 50) {{
+                  pageInfo {{ hasNextPage }}
                   nodes {{
                     requestedReviewer {{
+                      __typename
                       ... on User {{ login }}
                       ... on Team {{ slug }}
+                      ... on Mannequin {{ login }}
+                      ... on Bot {{ login }}
                     }}
                   }}
                 }}
-                labels(first: 100) {{ nodes {{ name color }} }}
+                labels(first: 50) {{
+                  pageInfo {{ hasNextPage }}
+                  nodes {{ name color }}
+                }}
                 milestone {{ number title }}
-                reviews(first: 100) {{
+                reviews(first: 50) {{
+                  pageInfo {{ hasNextPage }}
                   nodes {{ id state body submittedAt url author {{ login }} }}
                 }}
                 reactionGroups {{ content reactors {{ totalCount }} }}
@@ -649,6 +753,7 @@ def _build_repo_metadata_graphql_query(fetch):
                 tagName name description createdAt publishedAt updatedAt
                 isDraft isPrerelease url
                 releaseAssets(first: 100) {
+                  pageInfo { hasNextPage }
                   nodes { name size updatedAt url }
                 }
               }
@@ -702,12 +807,7 @@ def execute_graphql(args, query, variables, installation_id):
 
 
 def fetch_repository_metadata_graphql(args, repository, fetch):
-    """Fetch repository metadata in as few GraphQL round trips as possible.
-
-    ``fetch`` is a dict of booleans: issues, pulls, pull_details, milestones,
-    labels, releases. Returns REST-shaped lists for each requested resource.
-    Hooks are not available via GraphQL and must still be fetched over REST.
-    """
+    """Fetch repository metadata in as few GraphQL round trips as possible."""
     if not any(fetch.values()):
         return {}
 
@@ -715,6 +815,7 @@ def fetch_repository_metadata_graphql(args, repository, fetch):
     name = repository["name"]
     installation_id = repository.get("_installation_id")
     query = _build_repo_metadata_graphql_query(fetch)
+    include_projects = bool(fetch.get("projects"))
 
     results = {
         "issues": [],
@@ -735,10 +836,10 @@ def fetch_repository_metadata_graphql(args, repository, fetch):
     while not all(done.values()):
         variables = {"owner": owner, "name": name}
         if fetch.get("issues"):
-            variables["issuesFirst"] = 100
+            variables["issuesFirst"] = 50
             variables["issuesAfter"] = cursors["issues"]
         if fetch.get("pulls"):
-            variables["pullsFirst"] = 100
+            variables["pullsFirst"] = 50
             variables["pullsAfter"] = cursors["pulls"]
         if fetch.get("milestones"):
             variables["milestonesFirst"] = 100
@@ -747,7 +848,7 @@ def fetch_repository_metadata_graphql(args, repository, fetch):
             variables["labelsFirst"] = 100
             variables["labelsAfter"] = cursors["labels"]
         if fetch.get("releases"):
-            variables["releasesFirst"] = 100
+            variables["releasesFirst"] = 50
             variables["releasesAfter"] = cursors["releases"]
 
         payload = execute_graphql(args, query, variables, installation_id)
@@ -755,20 +856,25 @@ def fetch_repository_metadata_graphql(args, repository, fetch):
         if repo_data is None:
             raise Exception(f"GraphQL could not access repository {owner}/{name}")
 
-        if fetch.get("issues"):
+        if fetch.get("issues") and not done["issues"]:
             connection = repo_data["issues"]
             results["issues"].extend(
-                _graphql_issue_to_rest(node) for node in connection.get("nodes", [])
+                _graphql_issue_to_rest(node, include_projects=include_projects)
+                for node in connection.get("nodes", [])
             )
             if connection["pageInfo"]["hasNextPage"]:
                 cursors["issues"] = connection["pageInfo"]["endCursor"]
             else:
                 done["issues"] = True
 
-        if fetch.get("pulls"):
+        if fetch.get("pulls") and not done["pulls"]:
             connection = repo_data["pullRequests"]
             results["pulls"].extend(
-                _graphql_pull_to_rest(node, fetch.get("pull_details"))
+                _graphql_pull_to_rest(
+                    node,
+                    include_details=bool(fetch.get("pull_details")),
+                    include_projects=include_projects,
+                )
                 for node in connection.get("nodes", [])
             )
             if connection["pageInfo"]["hasNextPage"]:
@@ -776,7 +882,7 @@ def fetch_repository_metadata_graphql(args, repository, fetch):
             else:
                 done["pulls"] = True
 
-        if fetch.get("milestones"):
+        if fetch.get("milestones") and not done["milestones"]:
             connection = repo_data["milestones"]
             results["milestones"].extend(
                 _graphql_milestone_to_rest(node) for node in connection.get("nodes", [])
@@ -786,7 +892,7 @@ def fetch_repository_metadata_graphql(args, repository, fetch):
             else:
                 done["milestones"] = True
 
-        if fetch.get("labels"):
+        if fetch.get("labels") and not done["labels"]:
             connection = repo_data["labels"]
             results["labels"].extend(
                 _graphql_label_to_rest(node) for node in connection.get("nodes", [])
@@ -796,7 +902,7 @@ def fetch_repository_metadata_graphql(args, repository, fetch):
             else:
                 done["labels"] = True
 
-        if fetch.get("releases"):
+        if fetch.get("releases") and not done["releases"]:
             connection = repo_data["releases"]
             results["releases"].extend(
                 _graphql_release_to_rest(node) for node in connection.get("nodes", [])
@@ -1088,13 +1194,13 @@ def parse_args(args=None):
         help="download GitHub user-attachments referenced in issues, PRs, and discussions",
     )
     parser.add_argument(
-        "--strict-permissions",
-        action="store_true",
-        dest="strict_permissions",
+        "--max-attachment-mb",
+        type=int,
+        default=DEFAULT_MAX_ATTACHMENT_MB,
+        dest="max_attachment_mb",
         help=(
-            "fail loudly on missing optional GitHub App permissions even when "
-            "using --all (by default --all skips unapproved new scopes with "
-            "warnings and deep links so existing backups keep succeeding)"
+            "maximum size in MiB for a single downloaded attachment; larger files "
+            "become an open gap (0 disables the cap; default: %(default)s)"
         ),
     )
     parser.add_argument(
@@ -1846,6 +1952,27 @@ def _construct_request(
     return request
 
 
+def is_rate_limit_response(status_code, headers):
+    """Return True when an HTTP response is a primary or secondary rate limit (D12).
+
+    A rate limit is HTTP 429, or HTTP 403 with ``x-ratelimit-remaining: 0`` or a
+    ``retry-after`` header. A 403 without those headers is an access refusal.
+    """
+    if status_code == 429:
+        return True
+    if status_code == 403 and headers:
+        lowered = {k.lower(): v for k, v in headers.items()}
+        if lowered.get("retry-after") is not None:
+            return True
+        remaining = lowered.get("x-ratelimit-remaining")
+        if remaining is not None:
+            try:
+                return int(remaining) <= 0
+            except ValueError:
+                return False
+    return False
+
+
 def _request_http_error(exc, auth, errors, args=None):
     # HTTPError behaves like a Response so we can
     # check the status code and headers to see exactly
@@ -1853,7 +1980,6 @@ def _request_http_error(exc, auth, errors, args=None):
 
     should_continue = False
     headers = exc.headers
-    limit_remaining = int(headers.get("x-ratelimit-remaining", 0))
 
     # Handle GitHub App token expiry (401 Unauthorized)
     if exc.code == 401 and _github_app_credentials is not None:
@@ -1861,48 +1987,39 @@ def _request_http_error(exc, auth, errors, args=None):
             "GitHub App token expired (401 Unauthorized). Refreshing token..."
         )
         try:
-            # Force refresh the token - we need to clear all cached tokens
-            # since we don't know which specific installation token expired
             global _github_app_tokens, _token_refresh_failures, _token_refresh_failure_times
-            _github_app_tokens.clear()  # Clear all cached tokens
-
-            # Also clear failure tracking since we're forcing a refresh
+            _github_app_tokens.clear()
             _token_refresh_failures.clear()
             _token_refresh_failure_times.clear()
-
-            # Clear cached tokens - the next request will generate fresh tokens as needed
-            # This is simpler and more reliable than trying to pre-generate tokens here
             logger.info(
                 "Cleared cached tokens, will generate fresh token on next request"
             )
             should_continue = True
         except Exception as e:
             logger.error(f"Error refreshing GitHub App token: {str(e)}")
-            # Don't continue if there's an error in the refresh process
             should_continue = False
-    elif exc.code == 403 and limit_remaining < 1:
-        # Rate limit exceeded - wait for reset time
-        # The X-RateLimit-Reset header includes a
-        # timestamp telling us when the limit will reset
-        # so we can calculate how long to wait rather
-        # than inefficiently polling:
-        gm_now = calendar.timegm(time.gmtime())
-        reset = int(headers.get("x-ratelimit-reset", 0)) or gm_now
-        # We'll never sleep for less than 10 seconds:
-        delta = max(10, reset - gm_now)
+    elif is_rate_limit_response(exc.code, headers):
+        retry_after = headers.get("retry-after") if headers else None
+        if retry_after is not None:
+            try:
+                delta = max(10, int(retry_after))
+            except ValueError:
+                delta = 60
+        else:
+            gm_now = calendar.timegm(time.gmtime())
+            reset = int(headers.get("x-ratelimit-reset", 0)) or gm_now
+            delta = max(10, reset - gm_now)
 
-        limit = headers.get("x-ratelimit-limit")
+        limit = headers.get("x-ratelimit-limit") if headers else None
         logger.warning(
             "Exceeded rate limit of {} requests; waiting {} seconds to reset".format(
                 limit, delta
             )
-        )  # noqa
+        )
 
         if auth is None:
             logger.info("Hint: Authenticate to raise your GitHub rate limit")
 
-        # Always clear cached tokens when hitting rate limits to prevent using expired tokens after the wait
-        # GitHub App tokens expire after 1 hour, so any significant wait could cause expiration
         if _github_app_credentials is not None:
             logger.info(
                 "Rate limit hit, clearing cached tokens to prevent expiration during wait"
@@ -2034,7 +2151,7 @@ def fetch_github_app_info(app_id, private_key, github_host="api.github.com"):
         response = urlopen(request, context=https_ctx)
         return json.loads(response.read().decode("utf-8"))
     except Exception as e:
-        logger.debug(f"Could not fetch GitHub App metadata via GET /app: {e}")
+        logger.warning(f"Could not fetch GitHub App metadata via GET /app: {e}")
         return None
 
 
@@ -2272,40 +2389,137 @@ def filter_repositories(args, unfiltered_repositories):
     return unfiltered_repositories
 
 
-def download_attachment(args, installation_id, url, dest_path):
-    """Download a GitHub user-attachment URL to ``dest_path`` using the shared session.
+def download_attachment(
+    args, installation_id, url, dest_path, *, send_auth=True, max_bytes=0
+):
+    """Download a validated GitHub upload URL to ``dest_path``.
 
-    ``requests.Session`` automatically strips the ``Authorization`` header when
-    following cross-host redirects (such as GitHub's signed object-storage URLs),
-    so the installation token is never sent to third-party hosts.
+    - Sends the installation token ONLY when ``send_auth=True`` (never to
+      third-party or ``githubusercontent.com`` hosts; ``requests.Session``
+      also strips ``Authorization`` on cross-host redirects).
+    - Raises ``AttachmentRateLimitError`` on 429 or 403 rate limits.
+    - Raises ``AttachmentTooLargeError`` when ``Content-Length`` or streamed
+      bytes exceed ``max_bytes``.
+    - Raises ``AttachmentHTTPError`` on any other HTTP >= 400 status.
     """
-    auth = get_auth(args, installation_id, encode=False)
-    headers = {
-        "Authorization": f"Bearer {auth}",
-        "User-Agent": f"github-backup/{VERSION}",
-    }
+    headers = {"User-Agent": f"github-backup/{VERSION}"}
+    if send_auth:
+        auth = get_auth(args, installation_id, encode=False)
+        headers["Authorization"] = f"Bearer {auth}"
     session = get_github_http_session()
     with session.get(url, headers=headers, stream=True, timeout=120) as response:
+        if is_rate_limit_response(response.status_code, response.headers):
+            raise AttachmentRateLimitError(
+                f"Rate limited downloading attachment {url}: "
+                f"HTTP {response.status_code}"
+            )
         if response.status_code >= 400:
             raise AttachmentHTTPError(url, response.status_code, response.reason or "")
-        with open(dest_path, "wb") as handle:
-            for chunk in response.iter_content(chunk_size=65536):
-                if chunk:
-                    handle.write(chunk)
+        if max_bytes:
+            lowered = {k.lower(): v for k, v in (response.headers or {}).items()}
+            content_length = lowered.get("content-length")
+            if content_length is not None:
+                try:
+                    declared = int(content_length)
+                except ValueError:
+                    declared = 0
+                if declared > max_bytes:
+                    raise AttachmentTooLargeError(url, max_bytes, declared)
+        written = 0
+        try:
+            with open(dest_path, "wb") as handle:
+                for chunk in response.iter_content(chunk_size=65536):
+                    if chunk:
+                        written += len(chunk)
+                        if max_bytes and written > max_bytes:
+                            raise AttachmentTooLargeError(url, max_bytes, written)
+                        handle.write(chunk)
+        except AttachmentTooLargeError:
+            try:
+                os.remove(dest_path)
+            except OSError:
+                pass
+            raise
+
+
+def _probe_attachment_proof(
+    args,
+    output_directory,
+    repository,
+    repositories,
+    proof_cache,
+    github_host,
+):
+    """Prove in this run that the token can fetch an already-held attachment (D12).
+
+    Looks for one attachment already stored in the same repository, or else in
+    another repository of the same installation and the same visibility, and
+    re-requests it from GitHub. Result is cached per ``(installation_id, private)``
+    for the duration of the run.
+    """
+    installation_id = repository.get("_installation_id")
+    is_private = bool(repository.get("private"))
+    cache_key = (installation_id, is_private)
+    if cache_key in proof_cache:
+        return proof_cache[cache_key]
+
+    candidates = [repository] + [
+        r
+        for r in repositories
+        if r is not repository
+        and r.get("_installation_id") == installation_id
+        and bool(r.get("private")) == is_private
+    ]
+    probe_url = None
+    for cand in candidates:
+        c_owner = (cand.get("owner") or {}).get("login")
+        c_name = cand.get("name")
+        if not c_owner or not c_name:
+            continue
+        idx = read_json_file(
+            os.path.join(
+                output_directory,
+                c_owner,
+                "repositories",
+                c_name,
+                "attachments",
+                "index.json",
+            )
+        )
+        files = (idx or {}).get("files") or {}
+        if files:
+            probe_url = next(iter(files.keys()))
+            break
+
+    if not probe_url:
+        proof_cache[cache_key] = False
+        return False
+
+    send_auth = urlparse(probe_url).hostname == github_host.lower()
+    headers = {"User-Agent": f"github-backup/{VERSION}"}
+    if send_auth:
+        auth = get_auth(args, installation_id, encode=False)
+        headers["Authorization"] = f"Bearer {auth}"
+    try:
+        session = get_github_http_session()
+        with session.get(probe_url, headers=headers, stream=True, timeout=60) as resp:
+            ok = resp.status_code == 200
+    except Exception:
+        ok = False
+    proof_cache[cache_key] = ok
+    return ok
 
 
 def backup_projects(args, output_directory, installations):
     """Back up organization-level Projects v2 across all discovered installations.
 
-    Per-account failures (including missing ``organization_projects: read``
-    when ``--projects`` or ``--strict-permissions`` is used) are isolated so
-    unaffected accounts still finish, and recorded under ``failed_accounts`` /
-    ``projects_failed`` so ``status.json`` reports ``partial`` (exit code 2).
+    Missing permissions are recorded in ``{output}/{owner}/gaps.json`` (D12);
+    per-project and per-account failures are isolated and reported under
+    ``failed_accounts`` / ``projects_failed``.
     """
     projects_total = 0
     projects_skipped = 0
     failed_accounts = []
-    permission_warnings = []
     github_host = get_github_host(args)
 
     def _graphql(query, variables, installation_id):
@@ -2323,7 +2537,7 @@ def backup_projects(args, output_directory, installations):
             )
             projects_total += res["total"]
             projects_skipped += res["skipped"]
-            permission_warnings.extend(res.get("permission_warnings") or [])
+            failed_accounts.extend(res.get("failed") or [])
         except Exception as e:
             detail = format_exception(e)
             logger.error(
@@ -2337,7 +2551,6 @@ def backup_projects(args, output_directory, installations):
         "projects_skipped_unchanged": projects_skipped,
         "projects_failed": len(failed_accounts),
         "failed_accounts": failed_accounts,
-        "permission_warnings": permission_warnings,
     }
 
 
@@ -2347,11 +2560,6 @@ def backup_repositories(args, output_directory, repositories):
     repos_template = "https://{0}/repos".format(get_github_api_host(args))
     github_host = get_github_host(args)
 
-    # Git: fetch_repository compares GitHub's refs (one ls-remote) with the
-    # mirror and skips the (often dominant) fetch when nothing changed.
-    # NOTE: we deliberately do NOT use the repository's `updated_at` to skip
-    # issues/PRs/etc. - that field only reflects repository *metadata* changes,
-    # not issue/PR/comment activity, so trusting it would silently miss data.
     total = len(repositories)
     succeeded = 0
     git_skipped = 0
@@ -2361,40 +2569,33 @@ def backup_repositories(args, output_directory, repositories):
     discussions_skipped = 0
     attachments_downloaded = 0
     attachments_skipped = 0
+    attachment_bytes_added = 0
     git_refs_archived = 0
     recovered_repositories = []
-    lfs_warnings = []
-    attachment_warnings = []
-    permission_warnings = []
-    seen_perm_warnings = set()
     failed_repositories = []
     accounts = set()
+    covered_repos = []
+    proof_cache = {}
     interrupted = False
 
     for i, repository in enumerate(repositories, 1):
         repo_full_name = repository.get("full_name", "unknown")
         logger.info(f"Processing repository {i}/{total}: {repo_full_name}")
 
-        # Isolate each repository so a single failure does not abort the
-        # whole run; record the failure so it surfaces in logs and the
-        # status file instead of silently taking down everything else.
         try:
             owner = repository.get("owner", {}).get("login", "unknown")
+            repo_name = repository["name"]
             accounts.add(owner)
+            covered_repos.append((owner, repo_name))
 
-            # For repositories, organize by owner as top level
-            repo_cwd = os.path.join(
-                output_directory, owner, "repositories", repository["name"]
-            )
+            repo_cwd = os.path.join(output_directory, owner, "repositories", repo_name)
+            gap_record = GapRecord(repo_cwd)
 
             repo_dir = os.path.join(repo_cwd, "repository")
             repo_url = get_github_repo_url(args, repository)
-            # A git failure must fail the repository, but should not prevent
-            # backing up its issues, PRs and releases in the same run.
             git_errors = []
 
             if args.include_repository or args.include_everything:
-                repo_name = repository.get("name")
                 try:
                     mkdir_p(repo_cwd)
                     result = fetch_repository(
@@ -2407,9 +2608,16 @@ def backup_repositories(args, output_directory, repositories):
                         force=args.force_full,
                     )
                     if result.lfs_error:
-                        lfs_warnings.append(
-                            {"repository": repo_full_name, "error": result.lfs_error}
+                        gap_record.upsert(
+                            "lfs",
+                            "git-lfs-fetch",
+                            gap_class="permanent",
+                            reason="not_found",
+                            detail=result.lfs_error,
+                            referenced_by=["repository/"],
                         )
+                    elif args.lfs_clone:
+                        gap_record.remove("lfs", "git-lfs-fetch")
                     git_refs_archived += result.archived
                     git_skipped += result.skipped
                     if result.recovered:
@@ -2424,7 +2632,7 @@ def backup_repositories(args, output_directory, repositories):
             if repository["has_wiki"] and download_wiki:
                 try:
                     result = fetch_repository(
-                        f"{repository['name']} wiki",
+                        f"{repo_name} wiki",
                         get_github_wiki_url(args, repository),
                         os.path.join(repo_cwd, "wiki"),
                         lambda: get_git_auth_env(args, repository),
@@ -2449,8 +2657,12 @@ def backup_repositories(args, output_directory, repositories):
             fetch_projects = args.include_projects or args.include_everything
             fetch_discussions = args.include_discussions or args.include_everything
             fetch_attachments = args.include_attachments or args.include_everything
-            can_query_project_items = fetch_projects and has_permission(
-                repository.get("_installation_permissions"), "organization_projects"
+            can_query_project_items = (
+                fetch_projects
+                and repository.get("_account_type") == "Organization"
+                and has_permission(
+                    repository.get("_installation_permissions"), "organization_projects"
+                )
             )
             metadata_bundle = None
             if (
@@ -2482,6 +2694,7 @@ def backup_repositories(args, output_directory, repositories):
                     repository,
                     repos_template,
                     prefetched_issues=metadata_bundle.get("issues"),
+                    include_project_items=can_query_project_items,
                 )["skipped"]
 
             if fetch_pulls:
@@ -2491,6 +2704,7 @@ def backup_repositories(args, output_directory, repositories):
                     repository,
                     repos_template,
                     prefetched_pulls=metadata_bundle.get("pulls"),
+                    include_project_items=can_query_project_items,
                 )["skipped"]
 
             if fetch_milestones:
@@ -2517,14 +2731,10 @@ def backup_repositories(args, output_directory, repositories):
                     repo_cwd,
                     repository,
                     lambda q, v, iid: execute_graphql(args, q, v, iid),
+                    gap_record,
                     github_host=github_host,
                 )
                 discussions_skipped += disc_res["skipped"]
-                for warn in disc_res.get("permission_warnings") or []:
-                    key = (warn["account"], warn["permission"])
-                    if key not in seen_perm_warnings:
-                        seen_perm_warnings.add(key)
-                        permission_warnings.append(warn)
 
             if args.include_hooks or args.include_everything:
                 backup_hooks(args, repo_cwd, repository, repos_template)
@@ -2540,25 +2750,42 @@ def backup_repositories(args, output_directory, repositories):
                 )
 
             if fetch_attachments:
-                urls = collect_urls_from_repo_backup(repo_cwd)
+                att_refs = collect_attachments_from_repo_backup(
+                    repo_cwd,
+                    repo_owner=owner,
+                    repo_name=repo_name,
+                    github_host=github_host,
+                )
                 installation_id = repository.get("_installation_id")
                 att_res = backup_attachments(
                     args,
                     repo_cwd,
-                    urls,
-                    lambda url, dest: download_attachment(
-                        args, installation_id, url, dest
+                    att_refs,
+                    lambda url, dest, send_auth=True, max_bytes=0: download_attachment(
+                        args,
+                        installation_id,
+                        url,
+                        dest,
+                        send_auth=send_auth,
+                        max_bytes=max_bytes,
+                    ),
+                    gap_record,
+                    proof_fn=lambda: _probe_attachment_proof(
+                        args,
+                        output_directory,
+                        repository,
+                        repositories,
+                        proof_cache,
+                        github_host,
                     ),
                 )
                 attachments_downloaded += att_res["downloaded"]
                 attachments_skipped += att_res["skipped"]
-                for warn in att_res.get("attachment_warnings") or []:
-                    attachment_warnings.append({"repository": repo_full_name, **warn})
+                attachment_bytes_added += att_res["bytes_added"]
 
-            # Persist repository metadata as backup data, only after a fully
-            # successful pass, so repo.json marks a complete backup. Because
-            # this also runs when the git fetch was skipped, metadata
-            # (description, topics, ...) stays current every run.
+            # Save gap record atomically BEFORE the repository counts as backed up.
+            gap_record.save()
+
             if git_errors:
                 raise git_errors[0]
             write_repo_metadata(repo_cwd, repository)
@@ -2593,13 +2820,12 @@ def backup_repositories(args, output_directory, repositories):
         "discussions_skipped_unchanged": discussions_skipped,
         "attachments_downloaded": attachments_downloaded,
         "attachments_skipped_unchanged": attachments_skipped,
+        "attachment_bytes_added": attachment_bytes_added,
         "git_refs_archived": git_refs_archived,
         "recovered_repositories": recovered_repositories,
-        "lfs_warnings": lfs_warnings,
-        "attachment_warnings": attachment_warnings,
-        "permission_warnings": permission_warnings,
         "failed_repositories": failed_repositories,
         "interrupted": interrupted,
+        "_covered_repos": covered_repos,
     }
     logger.info(
         f"Backup complete: {succeeded}/{total} repositories succeeded, "
@@ -2610,7 +2836,14 @@ def backup_repositories(args, output_directory, repositories):
     return stats
 
 
-def backup_issues(args, repo_cwd, repository, repos_template, prefetched_issues=None):
+def backup_issues(
+    args,
+    repo_cwd,
+    repository,
+    repos_template,
+    prefetched_issues=None,
+    include_project_items=False,
+):
     has_issues_dir = os.path.isdir("{0}/issues/.git".format(repo_cwd))
     if args.skip_existing and has_issues_dir:
         return {"total": 0, "skipped": 0}
@@ -2644,12 +2877,23 @@ def backup_issues(args, repo_cwd, repository, repos_template, prefetched_issues=
                 if "pull_request" in issue and should_include_pulls:
                     issues_skipped_pulls += 1
                     continue
-
+                issue.setdefault("schema_version", SCHEMA_VERSION)
+                issue.setdefault("fetched_parts", ["core"])
                 issues[issue["number"]] = issue
         if issues_skipped_pulls:
             issues_skipped_message = " (skipped {0} pull requests)".format(
                 issues_skipped_pulls
             )
+
+    want_comments = bool(args.include_issue_comments or args.include_everything)
+    want_events = bool(args.include_issue_events or args.include_everything)
+    required_parts = ["core"]
+    if want_comments:
+        required_parts.append("comments")
+    if want_events:
+        required_parts.append("events")
+    if include_project_items:
+        required_parts.append("project_items")
 
     logger.info(
         f"Saving {len(list(issues.keys()))} issues to disk{issues_skipped_message}"
@@ -2659,39 +2903,58 @@ def backup_issues(args, repo_cwd, repository, repos_template, prefetched_issues=
     skipped = 0
     for number, issue in list(issues.items()):
         issue_file = "{0}/{1}.json".format(issue_cwd, number)
-        # Skip the expensive per-issue comment/event fetches and the rewrite
-        # when the stored copy already reflects this issue's latest update. An
-        # issue's `updated_at` reliably advances on comment/label/state activity.
-        if is_item_unchanged(issue_file, issue.get("updated_at"), args.force_full):
+        if is_item_unchanged(
+            issue_file,
+            issue.get("updated_at"),
+            args.force_full,
+            required_parts=required_parts,
+        ):
             logger.debug(f"Skipping unchanged issue #{number}")
             skipped += 1
             continue
 
-        if args.include_issue_comments or args.include_everything:
+        parts = set(issue.get("fetched_parts") or ["core"])
+        if want_comments:
             template = comments_template.format(number)
             installation_id = repository.get("_installation_id")
-            issues[number]["comment_data"] = retrieve_data(
-                args, template, installation_id
-            )
-        if args.include_issue_events or args.include_everything:
+            issue["comment_data"] = retrieve_data(args, template, installation_id)
+            parts.add("comments")
+        else:
+            issue.setdefault("comment_data", None)
+
+        if want_events:
             template = events_template.format(number)
             installation_id = repository.get("_installation_id")
-            issues[number]["event_data"] = retrieve_data(
-                args, template, installation_id
-            )
+            issue["event_data"] = retrieve_data(args, template, installation_id)
+            parts.add("events")
+        else:
+            issue.setdefault("event_data", None)
 
-        with codecs.open(issue_file + ".temp", "w", encoding="utf-8") as f:
-            json_dump(issue, f)
-            os.rename(
-                issue_file + ".temp", issue_file
-            )  # Unlike json_dump, this is atomic
+        issue["fetched_parts"] = sorted(parts)
+        merge_preserved_parts(
+            issue_file,
+            issue,
+            {
+                "comments": ["comment_data"],
+                "events": ["event_data"],
+                "project_items": ["project_items"],
+            },
+        )
+        atomic_write_json(issue_file, issue)
 
     if skipped:
         logger.info(f"Skipped {skipped} unchanged issues")
     return {"total": len(issues), "skipped": skipped}
 
 
-def backup_pulls(args, repo_cwd, repository, repos_template, prefetched_pulls=None):
+def backup_pulls(
+    args,
+    repo_cwd,
+    repository,
+    repos_template,
+    prefetched_pulls=None,
+    include_project_items=False,
+):
     has_pulls_dir = os.path.isdir("{0}/pulls/.git".format(repo_cwd))
     if args.skip_existing and has_pulls_dir:
         return {"total": 0, "skipped": 0}
@@ -2727,6 +2990,8 @@ def backup_pulls(args, repo_cwd, repository, repos_template, prefetched_pulls=No
                     query_args=query_args,
                 )
                 for pull in _pulls:
+                    pull.setdefault("schema_version", SCHEMA_VERSION)
+                    pull.setdefault("fetched_parts", ["core"])
                     pulls[pull["number"]] = pull
         else:
             installation_id = repository.get("_installation_id")
@@ -2738,52 +3003,88 @@ def backup_pulls(args, repo_cwd, repository, repos_template, prefetched_pulls=No
             )
             for pull in _pulls:
                 installation_id = repository.get("_installation_id")
-                pulls[pull["number"]] = retrieve_data(
+                full_pull = retrieve_data(
                     args,
                     _pulls_template + "/{}".format(pull["number"]),
                     installation_id,
                     single_request=True,
                 )[0]
+                full_pull.setdefault("schema_version", SCHEMA_VERSION)
+                full_pull.setdefault("fetched_parts", ["core", "details"])
+                pulls[pull["number"]] = full_pull
+
+    want_comments = bool(args.include_pull_comments or args.include_everything)
+    want_commits = bool(args.include_pull_commits or args.include_everything)
+    required_parts = ["core"]
+    if want_comments:
+        required_parts.append("comments")
+    if want_commits:
+        required_parts.append("commits")
+    if include_project_items:
+        required_parts.append("project_items")
+    if args.include_pull_details:
+        required_parts.append("details")
 
     logger.info(f"Saving {len(list(pulls.keys()))} pull requests to disk")
-    # Comments from pulls API are only _review_ comments
-    # regular comments need to be fetched via issue API.
-    # For backwards compatibility with versions <= 0.41.0
-    # keep name "comment_data" for review comments
     comments_regular_template = _issue_template + "/{0}/comments"
     comments_template = _pulls_template + "/{0}/comments"
     commits_template = _pulls_template + "/{0}/commits"
     skipped = 0
     for number, pull in list(pulls.items()):
         pull_file = "{0}/{1}.json".format(pulls_cwd, number)
-        # Skip the expensive per-PR comment/commit fetches and the rewrite when
-        # the stored copy already reflects this PR's latest update.
-        if is_item_unchanged(pull_file, pull.get("updated_at"), args.force_full):
+        if is_item_unchanged(
+            pull_file,
+            pull.get("updated_at"),
+            args.force_full,
+            required_parts=required_parts,
+        ):
             logger.debug(f"Skipping unchanged pull request #{number}")
             skipped += 1
             continue
-        if args.include_pull_comments or args.include_everything:
+
+        parts = set(pull.get("fetched_parts") or ["core"])
+        if want_comments:
             template = comments_regular_template.format(number)
             installation_id = repository.get("_installation_id")
-            pulls[number]["comment_regular_data"] = retrieve_data(
+            pull["comment_regular_data"] = retrieve_data(
                 args, template, installation_id
             )
             template = comments_template.format(number)
-            pulls[number]["comment_data"] = retrieve_data(
-                args, template, installation_id
-            )
-        if args.include_pull_commits or args.include_everything:
+            pull["comment_data"] = retrieve_data(args, template, installation_id)
+            parts.add("comments")
+        else:
+            pull.setdefault("comment_regular_data", None)
+            pull.setdefault("comment_data", None)
+
+        if want_commits:
             template = commits_template.format(number)
             installation_id = repository.get("_installation_id")
-            pulls[number]["commit_data"] = retrieve_data(
-                args, template, installation_id
-            )
+            pull["commit_data"] = retrieve_data(args, template, installation_id)
+            parts.add("commits")
+        else:
+            pull.setdefault("commit_data", None)
 
-        with codecs.open(pull_file + ".temp", "w", encoding="utf-8") as f:
-            json_dump(pull, f)
-            os.rename(
-                pull_file + ".temp", pull_file
-            )  # Unlike json_dump, this is atomic
+        pull["fetched_parts"] = sorted(parts)
+        merge_preserved_parts(
+            pull_file,
+            pull,
+            {
+                "comments": ["comment_regular_data", "comment_data"],
+                "commits": ["commit_data"],
+                "project_items": ["project_items"],
+                "details": [
+                    "additions",
+                    "deletions",
+                    "changed_files",
+                    "merged",
+                    "mergeable",
+                    "rebaseable",
+                    "merge_commit_sha",
+                    "commits",
+                ],
+            },
+        )
+        atomic_write_json(pull_file, pull)
 
     if skipped:
         logger.info(f"Skipped {skipped} unchanged pull requests")
