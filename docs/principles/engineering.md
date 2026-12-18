@@ -19,6 +19,13 @@ that gets fixed before it ships.
 In shell this means `set -euo pipefail`; in any language it means no
 catch-all that continues, and errors to the error stream, not the
 output stream.
+**Exception in this project** (gaps, D12): an item GitHub will not
+serve, or data behind an App permission not yet approved, may be
+skipped, but only when it is written to the backup's gap record. An
+open gap, one that could still be fetched, ends the run `degraded`; a
+permanent gap, one whose source no longer exists, leaves it `success`
+and is named in the run's summary. Everything else still fails
+(designed, not built yet).
 
 ## Trust the PATH
 
