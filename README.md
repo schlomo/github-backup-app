@@ -290,6 +290,8 @@ always contains at least a `status` and a `finished_at` field:
     "git_refs_archived": 3,
     "recovered_repositories": [],
     "lfs_warnings": [],
+    "attachment_warnings": [],
+    "permission_warnings": [],
     "failed_repositories": []
   }
 }

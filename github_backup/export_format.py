@@ -301,7 +301,7 @@ def build_export_format_document(tool_version: str) -> dict[str, Any]:
             },
             "attachment_index": {
                 "path": "{owner}/repositories/{repo}/attachments/index.json",
-                "fields": ["schema_version", "files"],
+                "fields": ["schema_version", "files", "missing"],
             },
             "repository_mirror": {
                 "path": "{owner}/repositories/{repo}/repository/",
@@ -325,8 +325,9 @@ def build_export_format_document(tool_version: str) -> dict[str, Any]:
             ),
             (
                 "Attachment URLs inside markdown bodies are preserved verbatim; "
-                "importers should consult attachments/index.json to upload local "
-                "files and rewrite links."
+                "importers should consult attachments/index.json ('files' for "
+                "downloaded assets, 'missing' for dead/inaccessible 403/404/410 "
+                "URLs) to upload local files and rewrite links."
             ),
         ],
     }

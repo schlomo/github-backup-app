@@ -34,7 +34,13 @@ Every backup directory carries `export-format.json` at its root alongside
 - **User-attachments** (`{owner}/repositories/{repo}/attachments/`) mirror
   GitHub attachment URLs referenced in issue, PR, and discussion bodies and
   comments. Markdown bodies keep original URLs verbatim; `attachments/index.json`
-  maps each original URL to `{filename, sha256, size_bytes, downloaded_at}`.
+  maps each downloaded URL under `"files"` (`{filename, sha256, size_bytes, downloaded_at}`)
+  and records dead (`404`/`410`) or inaccessible (`403`) URLs under `"missing"`
+  (`{status_code, error, checked_at}`) plus `summary.attachment_warnings` in
+  `status.json`, without aborting other downloads or wedging the repo (D13).
+  Permanent `404`/`410` URLs are skipped on repeat runs unless `--force-full`
+  is set; `403` URLs are retried and self-heal if access is granted later;
+  `5xx`/network/disk errors persist partial progress and still fail loudly.
 - **Incremental upgrade at scale:** `is_schema_current()` skips an item only
   when both `stored["schema_version"] >= 2` and `stored["updated_at"] >= api_updated_at`.
   Existing v1 backups (without `schema_version`) refresh each item once

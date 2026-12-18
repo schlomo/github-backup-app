@@ -232,3 +232,38 @@ architect's reading.
 - **Evidence:** `docs/design/full-export-format.md`, `github_backup/export_format.py`,
   `github_backup/permissions.py`, `github_backup/projects.py`,
   `github_backup/discussions.py`, `github_backup/attachments.py`.
+
+## D13: External-defect isolation — warn and record, never wedge backups (2026-12-18)
+
+- **Status:** in force
+- **Context:** the maintainer: "we need to keep doing backups ... Graceful
+  degradation as soft migration strategy? ... And what is the recovery for
+  broken attachments? ... make sure that other problems outside our control
+  will be dealt with similarly."
+- **Decision:** distinguish two classes of failure across all backup
+  subsystems:
+  1. **Actionable, transient, or local failures** (code bugs, local disk or
+     permission errors, network outages, GitHub `5xx`, rate limits, invalid
+     credentials, or missing permissions for explicitly requested flags such
+     as `--projects`, `--discussions`, or `--strict-permissions`) **fail
+     loudly** (fail the repository or account, omit `repo.json`, mark
+     `status.json` as `partial`/`failed`, exit non-zero).
+  2. **External defects outside the operator's control** (objects GitHub
+     permanently lost or refuses to serve — missing Git LFS objects,
+     dead `404`/`410` or cross-repo `403` user-attachments, or unapproved
+     new GitHub App scopes under `--all` during rollout) **never silently
+     disappear and never wedge nightly backups forever**: continue backing
+     up every other healthy item, log a loud `WARNING` (with clickable
+     deep links where remediation exists), record the defect in
+     `status.json` (`lfs_warnings`, `attachment_warnings`,
+     `permission_warnings`), and record it in the backup artifact itself
+     where relevant (e.g. `attachments/index.json["missing"]`) so
+     downstream importers know explicitly what is missing and why. Skip
+     re-fetching permanently gone `404`/`410` items on repeat runs unless
+     `--force-full` is passed; retry `403` items so they self-heal if
+     access is granted later.
+- **Consequences:** every future backup subsystem that fetches external
+  objects or introduces new GitHub App scopes follows this same two-class
+  model instead of wedging nightly runs or silently dropping data.
+- **Evidence:** `github_backup/attachments.py`, `github_backup/permissions.py`,
+  `docs/design/full-export-format.md`, `AGENTS.md`.

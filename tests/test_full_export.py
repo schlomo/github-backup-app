@@ -939,3 +939,70 @@ def test_soft_migration_degrades_gracefully_under_all_and_fails_when_strict(tmp_
     assert disc_res["total"] == 0
     assert len(disc_res["permission_warnings"]) == 1
     assert disc_res["permission_warnings"][0]["permission"] == "discussions"
+
+
+# ---------------------------------------------------------------------------
+# D13 External-defect isolation: broken attachments recovery
+# ---------------------------------------------------------------------------
+
+
+def test_broken_attachments_warn_and_record_while_transient_errors_fail(tmp_path):
+    from github_backup.attachments import AttachmentHTTPError
+
+    url_ok = "https://github.com/user-attachments/assets/good-1"
+    url_404 = "https://github.com/user-attachments/assets/gone-404"
+    url_403 = "https://github.com/user-attachments/assets/private-403"
+    url_500 = "https://github.com/user-attachments/assets/server-500"
+
+    attempts = []
+
+    def mixed_download(url, dest_path):
+        attempts.append(url)
+        if url == url_404:
+            raise AttachmentHTTPError(url, 404, "Not Found")
+        if url == url_403:
+            raise AttachmentHTTPError(url, 403, "Forbidden")
+        Path(dest_path).write_bytes(b"ok-bytes")
+
+    # 404 and 403 must NOT abort downloading url_ok, and must record in index["missing"]
+    res1 = backup_attachments(
+        _make_args(), tmp_path, [url_404, url_ok, url_403], mixed_download
+    )
+    assert res1["downloaded"] == 1
+    assert res1["skipped"] == 0
+    assert len(res1["attachment_warnings"]) == 2
+    assert {w["status_code"] for w in res1["attachment_warnings"]} == {403, 404}
+
+    index = json.loads(
+        (tmp_path / "attachments" / "index.json").read_text(encoding="utf-8")
+    )
+    assert url_ok in index["files"]
+    assert index["missing"][url_404]["status_code"] == 404
+    assert index["missing"][url_403]["status_code"] == 403
+
+    # Repeat run: url_ok skipped, permanent 404 skipped, 403 retried (and self-heals if granted)
+    attempts.clear()
+
+    def healed_download(url, dest_path):
+        attempts.append(url)
+        Path(dest_path).write_bytes(b"healed")
+
+    res2 = backup_attachments(
+        _make_args(), tmp_path, [url_404, url_ok, url_403], healed_download
+    )
+    assert attempts == [url_403]
+    assert res2["downloaded"] == 1
+    assert res2["skipped"] == 2
+    index2 = json.loads(
+        (tmp_path / "attachments" / "index.json").read_text(encoding="utf-8")
+    )
+    assert url_403 in index2["files"]
+    assert url_403 not in index2["missing"]
+    assert url_404 in index2["missing"]
+
+    # Transient 5xx error must STILL fail loudly
+    def server_error(url, dest_path):
+        raise AttachmentHTTPError(url, 500, "Internal Server Error")
+
+    with pytest.raises(AttachmentHTTPError, match="500"):
+        backup_attachments(_make_args(), tmp_path, [url_500], server_error)

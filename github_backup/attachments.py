@@ -17,6 +17,9 @@ from github_backup.export_format import (
 
 logger = logging.getLogger(__name__)
 
+PERMANENT_OR_INACCESSIBLE_STATUSES = frozenset({403, 404, 410})
+PERMANENT_GONE_STATUSES = frozenset({404, 410})
+
 _ATTACHMENT_URL_RE = re.compile(
     r"https://(?:"
     r"github\.com/user-attachments/(?:assets|files)/[^\s\"'<>)\]]+"
@@ -26,6 +29,17 @@ _ATTACHMENT_URL_RE = re.compile(
 )
 _TRAILING_PUNCT = ".,;:!?)]\"'>"
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+class AttachmentHTTPError(RuntimeError):
+    """HTTP error raised when downloading a GitHub user-attachment fails."""
+
+    def __init__(self, url: str, status_code: int, reason: str = "") -> None:
+        self.url = url
+        self.status_code = status_code
+        self.reason = reason
+        detail = f"HTTP {status_code} {reason}".strip()
+        super().__init__(f"Failed to download attachment {url}: {detail}")
 
 
 def extract_attachment_urls(texts: Iterable[str | None]) -> list[str]:
@@ -101,16 +115,27 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def backup_attachments(
     args: Any,
     repo_cwd: str | Path,
     urls: list[str],
     download_fn: Callable[[str, str], None],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Download unique attachment URLs into ``{repo_cwd}/attachments/`` with ``index.json``.
 
-    Skips URLs already present in ``index.json`` whose local file exists (unless
-    ``--force-full`` is set). Any download failure raises loudly.
+    External-defect isolation (D13):
+    - HTTP 404/410 (permanently gone) and 403 (inaccessible external/private asset)
+      never abort remaining downloads or wedge the repository: they are logged as
+      warnings, recorded in ``index.json["missing"]``, and returned in
+      ``attachment_warnings`` for ``status.json``.
+    - Permanent 404/410 entries are skipped on repeat runs unless ``--force-full``
+      is set; 403 entries are retried and self-heal if access is later granted.
+    - Transient or local errors (5xx, network, disk) persist partial progress to
+      ``index.json`` and re-raise loudly so the repository fails and retries.
     """
     if not urls:
         return {"downloaded": 0, "skipped": 0}
@@ -120,10 +145,22 @@ def backup_attachments(
     index_path = attachments_dir / "index.json"
     existing = read_json_file(index_path) or {}
     files_map: dict[str, dict[str, Any]] = dict(existing.get("files") or {})
+    missing_map: dict[str, dict[str, Any]] = dict(existing.get("missing") or {})
 
     force_full = getattr(args, "force_full", False)
     downloaded = 0
     skipped = 0
+    warnings: list[dict[str, Any]] = []
+
+    def _save_index() -> None:
+        atomic_write_json(
+            index_path,
+            {
+                "schema_version": SCHEMA_VERSION,
+                "files": files_map,
+                "missing": missing_map,
+            },
+        )
 
     for url in urls:
         prior = files_map.get(url)
@@ -136,35 +173,64 @@ def backup_attachments(
             skipped += 1
             continue
 
+        prior_missing = missing_map.get(url)
+        if (
+            not force_full
+            and prior_missing
+            and prior_missing.get("status_code") in PERMANENT_GONE_STATUSES
+        ):
+            skipped += 1
+            continue
+
         filename = _attachment_filename(url)
         dest_path = attachments_dir / filename
         tmp_path = attachments_dir / (filename + ".tmp")
         try:
             download_fn(url, str(tmp_path))
             os.replace(tmp_path, dest_path)
+        except AttachmentHTTPError as exc:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            if exc.status_code in PERMANENT_OR_INACCESSIBLE_STATUSES:
+                logger.warning(str(exc))
+                missing_map[url] = {
+                    "status_code": exc.status_code,
+                    "error": str(exc),
+                    "checked_at": _utc_now(),
+                }
+                warnings.append(
+                    {
+                        "url": url,
+                        "status_code": exc.status_code,
+                        "error": str(exc),
+                    }
+                )
+                continue
+            _save_index()
+            raise
         except Exception:
             if tmp_path.exists():
                 try:
                     tmp_path.unlink()
                 except OSError:
                     pass
+            _save_index()
             raise
 
+        missing_map.pop(url, None)
         files_map[url] = {
             "filename": filename,
             "sha256": _file_sha256(dest_path),
             "size_bytes": dest_path.stat().st_size,
-            "downloaded_at": datetime.now(timezone.utc)
-            .isoformat()
-            .replace("+00:00", "Z"),
+            "downloaded_at": _utc_now(),
         }
         downloaded += 1
 
-    atomic_write_json(
-        index_path,
-        {
-            "schema_version": SCHEMA_VERSION,
-            "files": files_map,
-        },
-    )
-    return {"downloaded": downloaded, "skipped": skipped}
+    _save_index()
+    result: dict[str, Any] = {"downloaded": downloaded, "skipped": skipped}
+    if warnings:
+        result["attachment_warnings"] = warnings
+    return result

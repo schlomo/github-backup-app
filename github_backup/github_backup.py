@@ -51,6 +51,7 @@ except ImportError:
     VERSION = "unknown"
 
 from github_backup.attachments import (
+    AttachmentHTTPError,
     backup_attachments,
     collect_urls_from_repo_backup,
 )
@@ -2286,10 +2287,7 @@ def download_attachment(args, installation_id, url, dest_path):
     session = get_github_http_session()
     with session.get(url, headers=headers, stream=True, timeout=120) as response:
         if response.status_code >= 400:
-            raise RuntimeError(
-                f"Failed to download attachment {url}: "
-                f"HTTP {response.status_code} {response.reason}"
-            )
+            raise AttachmentHTTPError(url, response.status_code, response.reason or "")
         with open(dest_path, "wb") as handle:
             for chunk in response.iter_content(chunk_size=65536):
                 if chunk:
@@ -2366,6 +2364,7 @@ def backup_repositories(args, output_directory, repositories):
     git_refs_archived = 0
     recovered_repositories = []
     lfs_warnings = []
+    attachment_warnings = []
     permission_warnings = []
     seen_perm_warnings = set()
     failed_repositories = []
@@ -2553,6 +2552,8 @@ def backup_repositories(args, output_directory, repositories):
                 )
                 attachments_downloaded += att_res["downloaded"]
                 attachments_skipped += att_res["skipped"]
+                for warn in att_res.get("attachment_warnings") or []:
+                    attachment_warnings.append({"repository": repo_full_name, **warn})
 
             # Persist repository metadata as backup data, only after a fully
             # successful pass, so repo.json marks a complete backup. Because
@@ -2595,6 +2596,7 @@ def backup_repositories(args, output_directory, repositories):
         "git_refs_archived": git_refs_archived,
         "recovered_repositories": recovered_repositories,
         "lfs_warnings": lfs_warnings,
+        "attachment_warnings": attachment_warnings,
         "permission_warnings": permission_warnings,
         "failed_repositories": failed_repositories,
         "interrupted": interrupted,

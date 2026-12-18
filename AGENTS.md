@@ -255,3 +255,13 @@ flake8 and black clean.
   write access to `ghcr.io/schlomo/github-backup-app`, so a workflow
   change on such a branch can overwrite any tag, `:latest` included.
   Pushing a change to `.github/workflows/` is therefore a live action.
+- **External defects outside the operator's control warn and record — they
+  never wedge nightly backups (D13).** Actionable, transient, or local
+  failures (`5xx`, network, disk, auth, explicit flags like `--projects` or
+  `--strict-permissions`) fail loudly. Unfixable external defects (missing
+  LFS objects -> `lfs_warnings`, dead `404`/`410` or cross-repo `403`
+  attachments -> `attachment_warnings` + `attachments/index.json["missing"]`,
+  unapproved new GitHub App scopes under `--all` -> `permission_warnings`
+  with clickable deep links) must never abort remaining healthy items or
+  fail the repo forever; warn loudly, record in `status.json` and the
+  backup artifact, and keep backing up everything else.
