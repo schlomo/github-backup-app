@@ -37,6 +37,11 @@ Moved from `backlog.md` at setup; they shape every change below.
   then writes `repo.json`) or is reported in `status.json` as failed.
   No step may swallow an error and continue as if it had succeeded.
   Every defect found in the 0.4.0 review was a violation of this rule.
+  One exception, designed and not built yet: an item GitHub will not
+  serve, or data behind an App permission not yet approved, is
+  skipped only when it is written to the backup's gap record; an open
+  gap ends the run `degraded`, a permanent one leaves it `success`
+  (D12, [design](design/gaps-and-status.md)).
 - **Refactors do not change behaviour.** Behaviour changes and
   structural changes never share a PR.
 - **KISS.** Target about six modules of 300-600 lines each. No
@@ -68,7 +73,10 @@ the `:latest` image, pushes that change no build input publish nothing, and a `v
 publishes PyPI. The sdist holds only the package, its tests, README and
 license (D2).
 Agents push branches, open draft PRs and undraft them once reviewed
-(D7, D11). Attribution is the tool's default (D8).
+(D7, D11). Attribution is the tool's default (D8). Related features
+ship together in one pull request, and `--all` includes a new feature
+from the release that adds it (D14). A review's findings are posted
+on the pull request and linked from its description (D15).
 
 ### Testing
 
@@ -91,7 +99,9 @@ One: the maintainer's NAS, configured outside this repo (D4).
 
 MIT, Python 3.14 minimum (D5). Personal data in backups is each
 operator's responsibility (D6). Only git mirrors are restorable;
-metadata and release assets are a deliberate dump (D9).
+metadata and release assets are a deliberate dump (D9). A backup
+holds only its repositories' own content; a link to anything else
+stays a link (D13).
 
 ## 4. Open questions
 

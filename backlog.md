@@ -2,18 +2,32 @@
 
 Plan for `github-backup-app` and its known gaps. The guiding rules for
 every change live in [docs/architecture.md](docs/architecture.md)
-("Guiding principles"). Each numbered step is meant to be its own PR
-that is tested and can be undone on its own. Bug reports arrive as
+("Guiding principles"). Related features ship together in one pull
+request, tested as a whole; a refactor still gets its own (D14). Bug
+reports arrive as
 GitHub Issues and are triaged into this file.
 
 ## Next session starts here
 
-Setup is done (2026-11-16). Start with Queued item 1, the supersession
-research: its answer decides whether the rest is worth building.
+The full export (PR 16) is being reworked; see "In flight". When the
+reworked PR 16 is pushed, give it one fresh adversarial review against
+`docs/design/gaps-and-status.md` and the decisions D12 to D15. The
+Queued list below is unchanged and waits behind it.
 
 ## In flight
 
-Nothing.
+- **Rework of PR 16, the full export** (Projects, discussions,
+  attachments, enriched issues and pull requests), by the agent that
+  wrote it; started ahead of the Queued list by the maintainer. It
+  was reviewed on 2026-12-18 and is not ready: the findings and the
+  rework brief are comments on the PR. It builds the gap model, the
+  run log and the overview (D12) and the own-content rule (D13).
+  Open before it can merge:
+  - Two live checks, each needing the maintainer's go-ahead: can an
+    App installation token fetch an upload of a private repository,
+    and does GitHub's API tell where an upload was made.
+  - A real run of the PR image on the maintainer's NAS (D14).
+  - The NAS task must pass `--quiet` to get the short mail.
 
 ## Queued
 
@@ -130,7 +144,17 @@ From the second adversarial review (not fixed in 0.4.0):
   uid fails with a clear "dubious ownership" error rather than setting
   `safe.directory`; deliberate, documented in the README.
 - **Feature gaps vs. python-github-backup:** gists, starred repositories,
-  discussions, security advisories, user attachments.
+  discussions, security advisories, user attachments. Discussions and
+  attachments are in the PR 16 rework; drop them here when it merges.
+- **Wiki, hooks and release-asset errors are outside the gap model**
+  (D12): they keep today's handling. Bring them under it, which also
+  settles the wiki item above.
+- **Does the nightly LFS fetch ask again for a missing object?** The
+  gap design assumes a missing LFS object is a permanent gap; check
+  whether one pushed later is picked up.
+- **D6 and uploaded files.** Backups will hold attachments, which can
+  carry more personal data than issue text. The maintainer decides
+  whether D6 or the README needs a line.
 
 ## Deliberately deferred
 
@@ -142,6 +166,19 @@ From the second adversarial review (not fixed in 0.4.0):
   are a dump kept for a possible exit from GitHub (D9). Revisit only
   for an actual exit.
 
+- **A byte budget per run for attachments.** Deferred: one size cap
+  per file and a reported byte count are enough (D13). Revisit when a
+  backup grows by a flood of uploads.
+- **Keeping older run logs.** Deferred: the run log is overwritten
+  each run and the overview carries a failure (D12). Revisit when a
+  failure could not be diagnosed because its log was gone.
+- **Rechecking permanent gaps on a schedule.** Deferred: `--force-full`
+  is the recheck (D12). Revisit when a gap is found to have been
+  recorded as permanent wrongly.
+
 ## Done (recent)
+
+- 2026-12-18: PR 16 reviewed; gap model, own-content rule, delivery
+  and review rules recorded (D12 to D15, PR 17).
 
 - 2026-11-16: project setup recorded (`AGENTS.md`, `docs/`).
