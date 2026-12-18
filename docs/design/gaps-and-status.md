@@ -28,11 +28,14 @@ unchanged and outside this design.
 Within this scope nothing else may be skipped: an item that is
 skipped and is neither in the gap record nor a named limit is a bug.
 
-A rate limit is what the request code on `main` already treats as
-one (`x-ratelimit-remaining` at zero), plus a `429` and a `403` that
-carries `retry-after`; each waits or fails, as today. A `401` gets
-the one token refresh `main` already does, and fails after it. Only
-a `403` that is none of these is an open gap.
+Telling a refusal from a rate limit is new work. `main` treats every
+`403` whose `x-ratelimit-remaining` header is zero or absent as a
+rate limit, retries and then fails, and knows no `429` and no
+`retry-after`. Within this scope a rate limit is a `429`, or a `403`
+with that header present and zero or with `retry-after`; it waits or
+fails. A `401` is handled as on `main`, a token refresh within the
+retry cap, and fails when the retries run out. A `403` that is none
+of these is an open gap.
 
 ### When a gap is permanent
 
@@ -120,10 +123,11 @@ none. Output options change what is printed, never what is logged.
 
 Every run ends by printing the overview: a short text built from
 `status.json` and the gap records, so it cannot disagree with them.
-With `--quiet` the overview is all a run prints. This replaces
+With `--quiet` the overview is all a run prints, except on a failed
+run (below). This replaces
 `--quiet`'s earlier meaning, warnings only: a user of `-q` no longer
 sees each warning printed, only their count in the overview. The
-maintainer's NAS mails each run's output, so its task passes
+maintainer's NAS mails each run's output, so its task must pass
 `--quiet` to get the short mail.
 
 - **Level.** The run log is written at `INFO`, or at the level
@@ -136,8 +140,8 @@ maintainer's NAS mails each run's output, so its task passes
   kept in memory and written to the run log first.
 - **No overview and no run log,** only the error that `main` prints
   today: another run holds the lock (exit code 3, which must not
-  touch that run's files), an error before the backup root is known,
-  and `--dry-run`, which prints its plan.
+  touch that run's files), any other error before the run holds the
+  lock, and `--dry-run`, which prints its plan.
 
 ```
 github-backup-app 0.5.0: DEGRADED
@@ -151,8 +155,8 @@ Open gaps: 2 (1 new) - you can act on these
 
 Permanent gaps: 3 (0 new)
 
-Full log: /backup/last-run.log
-Status:   /backup/status.json
+Run log: /backup/last-run.log
+Status:  /backup/status.json
 ```
 
 - Failures come first when there are any: each failed repository or
@@ -165,9 +169,11 @@ Status:   /backup/status.json
 - Warnings are a count, with the run log's path.
 - A run that ends `failed` (it aborted, or any exception reached the
   top of the program) is never short: it prints the overview with
-  `FAILED` and the error, and under `--quiet` the run log after it,
-  so the mail carries everything. A process that is killed outright
-  prints nothing more; its exit code and `last-run.log` remain.
+  `FAILED` and the error, and under `--quiet` the run log after it
+  on standard output, so the mail carries everything. An
+  `interrupted` run (Ctrl-C) prints the overview only. A process that
+  is killed outright prints nothing more; its exit code and
+  `last-run.log` remain.
 
 ### Which attachments are fetched (D13)
 

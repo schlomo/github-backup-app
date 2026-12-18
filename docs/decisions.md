@@ -163,8 +163,8 @@ architect's reading.
 
 ## D9: Only git repositories are restorable; metadata is a dump (2026-11-16)
 
-- **Status:** in force; changed in part by D12 (what a clean
-  `status.json` is)
+- **Status:** superseded in part by D12 (what a clean `status.json`
+  is)
 - **Context:** the maintainer: "I only tested git push, everything else
   is only a dump on purpose as a preparation for a potential exit
   strategy."
@@ -232,8 +232,10 @@ architect's reading.
   refused, a "not found" not yet confirmed) ends the run with the new
   status `degraded`, exit code 0, and is retried every run. A
   permanent gap (the source no longer exists) leaves the run `success`
-  and is counted in every run's overview. Designed, not built. Changes
-  D9 in part: a clean `status.json` is one with status `success`;
+  and is counted in every run's overview. Every run writes its run
+  log to the backup root whatever it prints, and a failed run, any
+  exception reaching the top of the program included, prints it.
+  Designed, not built. Replaces D9 in part: a clean `status.json` is one with status `success`;
   `degraded` is not clean. The architect's reading, agreed in the
   session unless the design doc says open: network errors, server
   errors and rate limits stay failures while a refused access is an
@@ -244,7 +246,8 @@ architect's reading.
   a missing permission is always a gap, with no strict mode;
   `--quiet` becomes the compact output, the overview alone, and no
   longer prints each warning. Signed off by the maintainer ("yes to
-  all five"): what never existed or no App can read is not a gap; a
+  all five"): what never existed or no App can read is not a gap;
+  the proof is asking again for an attachment the backup holds; a
   file over the size cap is an open gap; wiki, hooks and release-asset
   errors stay as they are, outside this model; status counts only
   the repositories and accounts a run covered.

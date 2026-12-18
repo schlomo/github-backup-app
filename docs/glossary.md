@@ -78,8 +78,8 @@ in it is a bug. Designed, not built (D12,
 
 ## Degraded
 
-The `status.json` status of a run with no failed repository and at
-least one open gap. Permanent gaps alone leave a run `success`.
+The `status.json` status of a run that otherwise succeeded and has
+at least one open gap. Permanent gaps alone leave a run `success`.
 `last_ok_at` in `status.json` is the last run that ended `success` or
 `degraded`; `last_success_at` only `success`. Designed, not built
 (D12).
@@ -87,7 +87,7 @@ least one open gap. Permanent gaps alone leave a run `success`.
 ## Overview
 
 The short text a run prints last, built from `status.json` and the
-gap records; with `--quiet`, all it prints. Designed, not built (D12).
+gap records; with `--quiet`, all it prints unless the run failed. Designed, not built (D12).
 
 ## Run log
 
