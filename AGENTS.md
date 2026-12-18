@@ -94,7 +94,8 @@ it becomes a mechanical check (lint, CI gate) once one exists.
 ### Engineering
 
 - Stop on any missing precondition with an explicit error; never skip,
-  default or swallow. **hard** [Fail early and loudly](docs/principles/engineering.md#fail-early-and-loudly)
+  default or swallow; the exception is a recorded gap (D12).
+  **hard** [Fail early and loudly](docs/principles/engineering.md#fail-early-and-loudly)
 - Call tools by bare name, require them up front, never probe or fall
   back. **hard** [Trust the PATH](docs/principles/engineering.md#trust-the-path)
 - No test-only code paths; re-running is the upgrade path.
@@ -145,7 +146,7 @@ it becomes a mechanical check (lint, CI gate) once one exists.
   review (related ones count as one), its description checked against
   the diff, and any later commit delta-reviewed, except a mechanical
   one and a NIT fix whose word diff someone else has read; until then,
-  UNREVIEWED.
+  UNREVIEWED. A claimed review links its posted findings (D15).
   [Adversarial review](docs/principles/ai-working-process.md#every-change-gets-an-adversarial-review)
 - A series of rule edits ends with one top-tier consistency pass.
   [Consistency pass](docs/principles/ai-working-process.md#finish-a-series-of-rule-edits-with-one-consistency-pass)
@@ -255,13 +256,3 @@ flake8 and black clean.
   write access to `ghcr.io/schlomo/github-backup-app`, so a workflow
   change on such a branch can overwrite any tag, `:latest` included.
   Pushing a change to `.github/workflows/` is therefore a live action.
-- **External defects outside the operator's control warn and record — they
-  never wedge nightly backups (D13).** Actionable, transient, or local
-  failures (`5xx`, network, disk, auth, explicit flags like `--projects` or
-  `--strict-permissions`) fail loudly. Unfixable external defects (missing
-  LFS objects -> `lfs_warnings`, dead `404`/`410` or cross-repo `403`
-  attachments -> `attachment_warnings` + `attachments/index.json["missing"]`,
-  unapproved new GitHub App scopes under `--all` -> `permission_warnings`
-  with clickable deep links) must never abort remaining healthy items or
-  fail the repo forever; warn loudly, record in `status.json` and the
-  backup artifact, and keep backing up everything else.

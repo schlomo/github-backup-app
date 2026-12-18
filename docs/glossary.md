@@ -53,22 +53,46 @@ Never overwritten.
 
 ## Metadata dump
 
-The versioned JSON metadata (`schema_version: 2`: organization Projects v2,
-issues, pull requests, discussions, comments, milestones, labels, hooks,
-releases), mirrored user-attachments, and release assets in a backup.
-Self-describing and consistent enough for an external importer or restore
-script; `github-backup-app` itself does not include a restore CLI (D9, D12).
-
-## Export format (`export-format.json`)
-
-The machine-readable contract written to the root of the backup directory on
-every run, documenting `schema_version`, directory layout, entity fields,
-cross-reference keys, and known GitHub restore limits (D12).
+The JSON metadata (issues, pull requests, comments, milestones, labels,
+hooks, releases) and release assets in a backup. Kept deliberately
+without a restore path, as preparation for a possible exit from GitHub
+(D9).
 
 ## `status.json`
 
 The machine-readable summary each run writes for monitoring. A clean
-`status.json` after every run is half of what "working" means (D9).
+`status.json` (status `success`) after every run is half of what "working" means (D9).
+
+## Gap
+
+An item a backup does not hold because GitHub will not serve it or an
+App permission is not approved. An **open gap** could still be
+fetched and is retried every run; a **permanent gap** has no source
+any more. Designed, not built (D12).
+
+## Gap record
+
+The file in a backup that lists its gaps. A skipped item that is not
+in it is a bug. Designed, not built (D12,
+[design](design/gaps-and-status.md)).
+
+## Degraded
+
+The `status.json` status of a run that otherwise succeeded and has
+at least one open gap. Permanent gaps alone leave a run `success`.
+`last_ok_at` in `status.json` is the last run that ended `success` or
+`degraded`; `last_success_at` only `success`. Designed, not built
+(D12).
+
+## Overview
+
+The short text a run prints last, built from `status.json` and the
+gap records; with `--quiet`, all it prints unless the run failed. Designed, not built (D12).
+
+## Run log
+
+`last-run.log` in the backup root: the full log of the latest run,
+written whatever the run prints. Designed, not built (D12).
 
 ## PR image
 
