@@ -5,7 +5,7 @@ Status: designed, not built (D12, D13).
 ## What this covers
 
 What a backup does with an item it cannot fetch, how that shows in
-`status.json` and in the run's output, and which attachments are
+`status.json`, what a run prints and logs, and which attachments are
 fetched at all. Terms: [glossary](../glossary.md) ("Gap", "Gap
 record", "Degraded").
 
@@ -98,13 +98,44 @@ fetched, and a part that was not fetched is `null`, never an empty
 list. The incremental skip treats a file as current only when every
 part this run asks for is in that list.
 
-### The result, in words, first and last
+### What a run prints and logs
 
-The run's output states the result in one line, with the gap counts
-and how many are new, as its first lines and again as its last line,
-for example `DEGRADED: 2 open gaps (1 new), 3 permanent gaps`. The
-maintainer reads the run's email, and "the important info is on top
-too, not only at the end".
+Every run writes its full log to `last-run.log` in the backup root,
+next to `status.json`, whatever it prints. The file is overwritten by
+each run, and only by the run that holds the lock; `--dry-run` writes
+none. Output options change what is printed, never what is logged.
+
+Every run ends by printing the overview: a short text built from
+`status.json` and the gap records, so it cannot disagree with them.
+With `--quiet` the overview is all a run prints; this replaces
+`--quiet`'s earlier meaning, warnings only. The maintainer's NAS
+mails each run's output, so the overview is what a person reads.
+
+```
+github-backup-app 0.5.0: DEGRADED
+148/148 repositories backed up, 0 failed
+137 git fetches skipped, 2324 issues + 1956 pulls unchanged
+
+Open gaps: 2 (1 new) - you can act on these
+  example-org: permission "Projects: read" not approved
+    approve: https://github.com/organizations/example-org/settings/installations/1
+  example-org/example: 1 attachment refused (403)
+
+Permanent gaps: 3 (0 new)
+
+Full log: /backup/last-run.log
+Status:   /backup/status.json
+```
+
+- Failures come first when there are any: each failed repository or
+  account with the first line of its error.
+- Open gaps are grouped by account or repository and by reason, with
+  the links to approve a permission. A long list is cut after a fixed
+  number of lines, with "and N more" and the gap record's path.
+- Permanent gaps are a count, and are listed only in the run that
+  first records them.
+- A run that fails as a whole still prints the overview: `FAILED`,
+  the error and the log's path.
 
 ### Which attachments are fetched (D13)
 
@@ -143,6 +174,10 @@ forgotten.
   file and a reported byte count are enough until a flood happens.
 - **Rejected: rechecking permanent gaps on a schedule.**
   `--force-full` is the recheck.
+- **Rejected: a log file only on request.** A short output without
+  the full log kept somewhere loses what is needed when a run fails.
+- **Rejected: keeping older run logs.** The overview carries the
+  failure; a snapshot of the backup directory keeps the rest.
 
 ## Open questions
 
@@ -151,7 +186,5 @@ forgotten.
   was made (which would let the backup leave out uploads pasted from
   elsewhere, D13). Both need one live check, with a human's
   go-ahead, before attachments are built.
-- How a run that prints as it goes puts its result first. Whoever
-  builds it proposes that, and a human signs it off.
 - Wiki, hooks and release-asset errors under this model: not
   designed.

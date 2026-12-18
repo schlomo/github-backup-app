@@ -218,7 +218,12 @@ architect's reading.
   differenciate between access and network errors and "doesn't exist"
   errors, which are more final"; "the backup needs to keep a record of
   failed content"; "the tool should make honest monitoring simple";
-  "in my email the important info is on top too, not only at the end".
+  "a much more compact output option that leaves the full log in a
+  file and writes only a very brief overview to stdout. That should
+  then include the actionable gaps like permission upgrades"; "I'd
+  prefer the full log always be written to the backup root ... the
+  --quiet, --compact or whatever output controls are just that
+  without information loss".
 - **Decision:** "Fail early and loudly" gains one exception: an item
   GitHub will not serve, or data behind an App permission not yet
   approved, may be skipped only when it is written to a gap record
@@ -235,8 +240,8 @@ architect's reading.
   only with proof that the token can fetch attachments; a missing LFS
   object is a permanent gap; `last_success_at` moves only on
   `success` and a second timestamp moves on `success` and `degraded`;
-  a missing permission is always a gap, with no strict mode; the
-  result is stated at the top and at the end of the run's output.
+  a missing permission is always a gap, with no strict mode;
+  `--quiet` becomes the compact output, the overview alone.
 - **Consequences:** `success` means everything that still exists was
   backed up, not that nothing is missing. Accepted by the maintainer:
   a wrongly classified "not found" is reported `success` and retried

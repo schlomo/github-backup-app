@@ -82,6 +82,16 @@ The `status.json` status of a run that completed with at least one
 open gap. Permanent gaps alone leave a run `success`. Designed, not
 built (D12).
 
+## Overview
+
+The short text a run prints last, built from `status.json` and the
+gap records; with `--quiet`, all it prints. Designed, not built (D12).
+
+## Run log
+
+`last-run.log` in the backup root: the full log of the latest run,
+written whatever the run prints. Designed, not built (D12).
+
 ## PR image
 
 The container image `ghcr.io/schlomo/github-backup-app:pr-<n>` that a
