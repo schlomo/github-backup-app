@@ -235,8 +235,8 @@ architect's reading.
   and is counted in every run's overview. Every run writes its run
   log to the backup root whatever it prints, and a failed run, any
   exception reaching the top of the program included, prints it.
-  Designed, not built. Replaces D9 in part: a clean `status.json` is one with status `success`;
-  `degraded` is not clean. The architect's reading, agreed in the
+  Designed, not built. Replaces D9 in part: a clean `status.json` is
+  one with status `success`; `degraded` is not clean. The architect's reading, agreed in the
   session unless the design doc says open: network errors, server
   errors and rate limits stay failures while a refused access is an
   open gap; exit code 0 for `degraded`; a "not found" is permanent
