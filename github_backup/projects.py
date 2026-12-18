@@ -378,7 +378,9 @@ def normalize_field_value(node: dict[str, Any]) -> dict[str, Any] | None:
         value = {"owner": owner, "repo": repo.get("name")} if repo else None
     elif typename == "ProjectV2ItemFieldPullRequestValue":
         prs_conn = node.get("pullRequests") or {}
-        _assert_not_truncated(prs_conn, "ProjectV2ItemFieldPullRequestValue.pullRequests")
+        _assert_not_truncated(
+            prs_conn, "ProjectV2ItemFieldPullRequestValue.pullRequests"
+        )
         value = [
             {
                 "owner": ((pr.get("repository") or {}).get("owner") or {}).get("login"),
@@ -434,7 +436,9 @@ def normalize_project_view(node: dict[str, Any]) -> dict[str, Any]:
     sort_conn = node.get("sortByFields") or {}
     _assert_not_truncated(fields_conn, f"view#{node.get('number')}.fields")
     _assert_not_truncated(group_conn, f"view#{node.get('number')}.groupByFields")
-    _assert_not_truncated(vgroup_conn, f"view#{node.get('number')}.verticalGroupByFields")
+    _assert_not_truncated(
+        vgroup_conn, f"view#{node.get('number')}.verticalGroupByFields"
+    )
     _assert_not_truncated(sort_conn, f"view#{node.get('number')}.sortByFields")
 
     visible = [

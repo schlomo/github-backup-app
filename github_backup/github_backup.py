@@ -3324,7 +3324,7 @@ def check_git_version():
         output = subprocess.run(
             ["git", "--version"], capture_output=True, text=True, check=True
         ).stdout
-    except (OSError, subprocess.CalledProcessError) as e:
+    except OSError, subprocess.CalledProcessError as e:
         raise Exception(f"git is required but could not be run: {e}") from e
     match = re.search(r"(\d+)\.(\d+)", output)
     if not match or tuple(map(int, match.groups())) < MIN_GIT_VERSION:

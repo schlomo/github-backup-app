@@ -97,9 +97,7 @@ def format_overview(
         total = summary.get("repositories_total", 0)
         succeeded = summary.get("repositories_succeeded", 0)
         failed = summary.get("repositories_failed", 0)
-        lines.append(
-            f"{succeeded}/{total} repositories backed up, {failed} failed"
-        )
+        lines.append(f"{succeeded}/{total} repositories backed up, {failed} failed")
         git_skip = summary.get("repositories_git_skipped_unchanged", 0)
         iss_skip = summary.get("issues_skipped_unchanged", 0)
         pr_skip = summary.get("pulls_skipped_unchanged", 0)

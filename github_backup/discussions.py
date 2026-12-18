@@ -266,7 +266,9 @@ def _normalize_discussion(
         "body": node.get("body"),
         "url": node.get("url"),
         "created_at": normalize_timestamp(node.get("createdAt")),
-        "updated_at": effective_updated_at or normalize_timestamp(node.get("updatedAt")),
+        "updated_at": (
+            effective_updated_at or normalize_timestamp(node.get("updatedAt"))
+        ),
         "closed": node.get("closed", False),
         "closed_at": normalize_timestamp(node.get("closedAt")),
         "state_reason": node.get("stateReason"),
@@ -419,7 +421,9 @@ def backup_discussions(
                 f"Discussion {owner}/{name}#{number} was deleted before fetch; skipping."
             )
             continue
-        atomic_write_json(disc_file, _normalize_discussion(node, comments, effective_ts))
+        atomic_write_json(
+            disc_file, _normalize_discussion(node, comments, effective_ts)
+        )
 
     if skipped:
         logger.info(f"Skipped {skipped} unchanged discussions")

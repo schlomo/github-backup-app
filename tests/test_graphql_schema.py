@@ -386,9 +386,8 @@ def test_all_production_graphql_queries_validate_and_stay_under_node_limit(
     ]
     for name, query, variables in queries:
         nodes = validate_query(query, types, unions, variables=variables)
-        assert nodes < GITHUB_MAX_NODES, (
-            f"{name} worst-case node count {nodes} >= {GITHUB_MAX_NODES}"
-        )
+        msg = f"{name} worst-case node count {nodes} >= {GITHUB_MAX_NODES}"
+        assert nodes < GITHUB_MAX_NODES, msg
 
 
 def test_schema_validator_catches_invalid_field_and_over_budget_query(github_schema):

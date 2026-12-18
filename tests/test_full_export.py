@@ -360,7 +360,9 @@ def test_hostile_attachment_urls_and_dedup(tmp_path):
         "http://github.com/user-attachments/assets/11111111-1111-1111-1111-111111111111",
     ]
     for bad in hostile:
-        assert canonicalize_attachment_url(bad, repo_owner="acme", repo_name="app") is None
+        assert (
+            canonicalize_attachment_url(bad, repo_owner="acme", repo_name="app") is None
+        )
 
     # GHES: never send GHES token to github.com!
     assert (
@@ -1092,7 +1094,9 @@ def test_download_attachment_auth_rate_limit_and_size_cap(tmp_path):
             dest,
             send_auth=True,
         )
-        assert session.get.call_args[1]["headers"]["Authorization"] == "Bearer secret-tok"
+        assert (
+            session.get.call_args[1]["headers"]["Authorization"] == "Bearer secret-tok"
+        )
 
         # 3. 429 raises AttachmentRateLimitError
         session.get.return_value = _FakeResp(429, {"Retry-After": "60"})
