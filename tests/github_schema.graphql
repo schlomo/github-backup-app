@@ -1,0 +1,768 @@
+# Vendored subset of GitHub's GraphQL API schema covering every type,
+# interface, union, enum, input, field, and argument queried by
+# github-backup-app. Used by tests/test_graphql_schema.py for offline
+# query validation and node-budget enforcement.
+
+scalar Date
+scalar DateTime
+scalar ID
+scalar Int
+scalar Boolean
+scalar String
+scalar URI
+
+interface Node {
+  id: ID!
+}
+
+interface Actor {
+  login: String!
+}
+
+interface RepositoryOwner {
+  login: String!
+}
+
+interface ProjectV2FieldCommon {
+  id: ID!
+  name: String!
+  dataType: ProjectV2FieldType!
+}
+
+enum OrderDirection {
+  ASC
+  DESC
+}
+
+enum IssueState {
+  OPEN
+  CLOSED
+}
+
+enum IssueStateReason {
+  COMPLETED
+  NOT_PLANNED
+  REOPENED
+}
+
+enum IssueOrderField {
+  CREATED_AT
+  UPDATED_AT
+  COMMENTS
+}
+
+enum PullRequestState {
+  OPEN
+  CLOSED
+  MERGED
+}
+
+enum PullRequestReviewState {
+  PENDING
+  COMMENTED
+  APPROVED
+  CHANGES_REQUESTED
+  DISMISSED
+}
+
+enum MergeableState {
+  MERGEABLE
+  CONFLICTING
+  UNKNOWN
+}
+
+enum MilestoneState {
+  OPEN
+  CLOSED
+}
+
+enum MilestoneOrderField {
+  DUE_DATE
+  CREATED_AT
+  UPDATED_AT
+  NUMBER
+}
+
+enum LabelOrderField {
+  NAME
+  CREATED_AT
+}
+
+enum ReleaseOrderField {
+  CREATED_AT
+  NAME
+}
+
+enum LockReason {
+  OFF_TOPIC
+  TOO_HEATED
+  RESOLVED
+  SPAM
+}
+
+enum ReactionContent {
+  THUMBS_UP
+  THUMBS_DOWN
+  LAUGH
+  HOORAY
+  CONFUSED
+  HEART
+  ROCKET
+  EYES
+}
+
+enum DiscussionOrderField {
+  CREATED_AT
+  UPDATED_AT
+}
+
+enum DiscussionStateReason {
+  RESOLVED
+  OUTDATED
+  DUPLICATE
+  REOPENED
+}
+
+enum ProjectV2OrderField {
+  TITLE
+  NUMBER
+  UPDATED_AT
+  CREATED_AT
+}
+
+enum ProjectV2FieldType {
+  ASSIGNEES
+  DATE
+  ITERATION
+  LABELS
+  LINKED_PULL_REQUESTS
+  MILESTONE
+  NUMBER
+  REPOSITORY
+  REVIEWERS
+  SINGLE_SELECT
+  TEXT
+  TITLE
+  TRACKED_BY
+  TRACKS
+  ISSUE_TYPE
+  PARENT_ISSUE
+  SUB_ISSUES_PROGRESS
+}
+
+enum ProjectV2SingleSelectFieldOptionColor {
+  GRAY
+  BLUE
+  GREEN
+  YELLOW
+  ORANGE
+  RED
+  PINK
+  PURPLE
+}
+
+enum ProjectV2ViewLayout {
+  BOARD_LAYOUT
+  ROADMAP_LAYOUT
+  TABLE_LAYOUT
+}
+
+enum ProjectV2StatusUpdateStatus {
+  INACTIVE
+  ON_TRACK
+  AT_RISK
+  OFF_TRACK
+  COMPLETE
+}
+
+enum ProjectV2ItemType {
+  ISSUE
+  PULL_REQUEST
+  DRAFT_ISSUE
+  REDACTED
+}
+
+input IssueOrder {
+  field: IssueOrderField!
+  direction: OrderDirection!
+}
+
+input MilestoneOrder {
+  field: MilestoneOrderField!
+  direction: OrderDirection!
+}
+
+input LabelOrder {
+  field: LabelOrderField!
+  direction: OrderDirection!
+}
+
+input ReleaseOrder {
+  field: ReleaseOrderField!
+  direction: OrderDirection!
+}
+
+input DiscussionOrder {
+  field: DiscussionOrderField!
+  direction: OrderDirection!
+}
+
+input ProjectV2Order {
+  field: ProjectV2OrderField!
+  direction: OrderDirection!
+}
+
+type PageInfo {
+  hasNextPage: Boolean!
+  endCursor: String
+}
+
+type User implements Node & Actor & RepositoryOwner {
+  id: ID!
+  login: String!
+}
+
+type Organization implements Node & Actor & RepositoryOwner {
+  id: ID!
+  login: String!
+  projectsV2(
+    first: Int
+    after: String
+    last: Int
+    before: String
+    orderBy: ProjectV2Order
+  ): ProjectV2Connection!
+  projectV2(number: Int!): ProjectV2
+}
+
+type Bot implements Node & Actor {
+  id: ID!
+  login: String!
+}
+
+type Mannequin implements Node & Actor {
+  id: ID!
+  login: String!
+}
+
+type Team implements Node {
+  id: ID!
+  slug: String!
+}
+
+union RequestedReviewer = User | Team | Mannequin | Bot
+
+type UserConnection {
+  pageInfo: PageInfo!
+  nodes: [User]
+}
+
+type Label implements Node {
+  id: ID!
+  name: String!
+  color: String!
+  description: String
+}
+
+type LabelConnection {
+  pageInfo: PageInfo!
+  nodes: [Label]
+}
+
+type Milestone implements Node {
+  id: ID!
+  number: Int!
+  title: String!
+  description: String
+  state: MilestoneState!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  closedAt: DateTime
+  dueOn: DateTime
+  openIssueCount: Int!
+  closedIssueCount: Int!
+}
+
+type MilestoneConnection {
+  pageInfo: PageInfo!
+  nodes: [Milestone]
+}
+
+type IssueType implements Node {
+  id: ID!
+  name: String!
+  description: String
+  color: String
+}
+
+type ReactorConnection {
+  totalCount: Int!
+}
+
+type ReactionGroup {
+  content: ReactionContent!
+  reactors: ReactorConnection!
+}
+
+type IssueCommentConnection {
+  totalCount: Int!
+}
+
+type Issue implements Node {
+  id: ID!
+  number: Int!
+  title: String!
+  body: String!
+  state: IssueState!
+  stateReason: IssueStateReason
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  closedAt: DateTime
+  url: URI!
+  locked: Boolean!
+  activeLockReason: LockReason
+  author: Actor
+  assignees(first: Int, after: String): UserConnection!
+  comments(first: Int, after: String): IssueCommentConnection!
+  labels(first: Int, after: String): LabelConnection!
+  milestone: Milestone
+  issueType: IssueType
+  parent: Issue
+  subIssues(first: Int, after: String): IssueConnection!
+  reactionGroups: [ReactionGroup!]
+  projectItems(first: Int, after: String): ProjectV2ItemConnection!
+  repository: Repository!
+}
+
+type IssueConnection {
+  pageInfo: PageInfo!
+  nodes: [Issue]
+}
+
+type ReviewRequest {
+  requestedReviewer: RequestedReviewer
+}
+
+type ReviewRequestConnection {
+  pageInfo: PageInfo!
+  nodes: [ReviewRequest]
+}
+
+type PullRequestReview implements Node {
+  id: ID!
+  state: PullRequestReviewState!
+  body: String!
+  submittedAt: DateTime
+  url: URI!
+  author: Actor
+}
+
+type PullRequestReviewConnection {
+  pageInfo: PageInfo!
+  nodes: [PullRequestReview]
+}
+
+type Commit {
+  oid: String!
+}
+
+type PullRequestCommitConnection {
+  totalCount: Int!
+}
+
+type PullRequest implements Node {
+  id: ID!
+  number: Int!
+  title: String!
+  body: String!
+  state: PullRequestState!
+  isDraft: Boolean!
+  headRefName: String!
+  baseRefName: String!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  closedAt: DateTime
+  mergedAt: DateTime
+  url: URI!
+  author: Actor
+  assignees(first: Int, after: String): UserConnection!
+  reviewRequests(first: Int, after: String): ReviewRequestConnection!
+  labels(first: Int, after: String): LabelConnection!
+  milestone: Milestone
+  reviews(first: Int, after: String): PullRequestReviewConnection!
+  reactionGroups: [ReactionGroup!]
+  projectItems(first: Int, after: String): ProjectV2ItemConnection!
+  additions: Int!
+  deletions: Int!
+  changedFiles: Int!
+  merged: Boolean!
+  mergeable: MergeableState!
+  rebaseable: Boolean
+  mergeCommit: Commit
+  commits: PullRequestCommitConnection!
+  repository: Repository!
+}
+
+type PullRequestConnection {
+  pageInfo: PageInfo!
+  nodes: [PullRequest]
+}
+
+type ReleaseAsset implements Node {
+  id: ID!
+  name: String!
+  size: Int!
+  updatedAt: DateTime!
+  url: URI!
+}
+
+type ReleaseAssetConnection {
+  pageInfo: PageInfo!
+  nodes: [ReleaseAsset]
+}
+
+type Release implements Node {
+  id: ID!
+  tagName: String!
+  name: String
+  description: String
+  createdAt: DateTime!
+  publishedAt: DateTime
+  updatedAt: DateTime!
+  isDraft: Boolean!
+  isPrerelease: Boolean!
+  url: URI!
+  releaseAssets(first: Int, after: String): ReleaseAssetConnection!
+}
+
+type ReleaseConnection {
+  pageInfo: PageInfo!
+  nodes: [Release]
+}
+
+type DiscussionCategory implements Node {
+  id: ID!
+  name: String!
+  slug: String!
+  description: String
+  isAnswerable: Boolean!
+}
+
+type DiscussionComment implements Node {
+  id: ID!
+  body: String!
+  url: URI!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  isAnswer: Boolean!
+  author: Actor
+  reactionGroups: [ReactionGroup!]
+  replies(first: Int, after: String, last: Int, before: String): DiscussionCommentConnection!
+}
+
+type DiscussionCommentConnection {
+  totalCount: Int!
+  pageInfo: PageInfo!
+  nodes: [DiscussionComment]
+}
+
+type Discussion implements Node {
+  id: ID!
+  number: Int!
+  title: String!
+  body: String!
+  url: URI!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  closed: Boolean!
+  closedAt: DateTime
+  stateReason: DiscussionStateReason
+  locked: Boolean!
+  activeLockReason: LockReason
+  upvoteCount: Int!
+  author: Actor
+  category: DiscussionCategory!
+  labels(first: Int, after: String): LabelConnection!
+  reactionGroups: [ReactionGroup!]
+  answer: DiscussionComment
+  answerChosenAt: DateTime
+  answerChosenBy: Actor
+  comments(first: Int, after: String, last: Int, before: String): DiscussionCommentConnection!
+}
+
+type DiscussionConnection {
+  pageInfo: PageInfo!
+  nodes: [Discussion]
+}
+
+type Repository implements Node {
+  id: ID!
+  name: String!
+  owner: RepositoryOwner!
+  issues(
+    first: Int
+    after: String
+    states: [IssueState!]
+    orderBy: IssueOrder
+  ): IssueConnection!
+  pullRequests(
+    first: Int
+    after: String
+    states: [PullRequestState!]
+    orderBy: IssueOrder
+  ): PullRequestConnection!
+  milestones(
+    first: Int
+    after: String
+    states: [MilestoneState!]
+    orderBy: MilestoneOrder
+  ): MilestoneConnection!
+  labels(
+    first: Int
+    after: String
+    orderBy: LabelOrder
+  ): LabelConnection!
+  releases(
+    first: Int
+    after: String
+    orderBy: ReleaseOrder
+  ): ReleaseConnection!
+  discussions(
+    first: Int
+    after: String
+    orderBy: DiscussionOrder
+  ): DiscussionConnection!
+  discussion(number: Int!): Discussion
+}
+
+type ProjectV2Field implements Node & ProjectV2FieldCommon {
+  id: ID!
+  name: String!
+  dataType: ProjectV2FieldType!
+}
+
+type ProjectV2SingleSelectFieldOption {
+  id: ID!
+  name: String!
+  color: ProjectV2SingleSelectFieldOptionColor!
+  description: String
+}
+
+type ProjectV2SingleSelectField implements Node & ProjectV2FieldCommon {
+  id: ID!
+  name: String!
+  dataType: ProjectV2FieldType!
+  options: [ProjectV2SingleSelectFieldOption!]!
+}
+
+type ProjectV2IterationFieldIteration {
+  id: ID!
+  title: String!
+  startDate: Date!
+  duration: Int!
+}
+
+type ProjectV2IterationFieldConfiguration {
+  iterations: [ProjectV2IterationFieldIteration!]!
+  completedIterations: [ProjectV2IterationFieldIteration!]!
+}
+
+type ProjectV2IterationField implements Node & ProjectV2FieldCommon {
+  id: ID!
+  name: String!
+  dataType: ProjectV2FieldType!
+  configuration: ProjectV2IterationFieldConfiguration!
+}
+
+union ProjectV2FieldConfiguration =
+  | ProjectV2Field
+  | ProjectV2SingleSelectField
+  | ProjectV2IterationField
+
+type ProjectV2FieldConfigurationConnection {
+  pageInfo: PageInfo!
+  nodes: [ProjectV2FieldConfiguration]
+}
+
+type ProjectV2SortByField {
+  direction: OrderDirection!
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2SortByFieldConnection {
+  pageInfo: PageInfo!
+  nodes: [ProjectV2SortByField]
+}
+
+type ProjectV2View implements Node {
+  id: ID!
+  number: Int!
+  name: String!
+  layout: ProjectV2ViewLayout!
+  filter: String
+  fields(first: Int, after: String): ProjectV2FieldConfigurationConnection!
+  groupByFields(first: Int, after: String): ProjectV2FieldConfigurationConnection!
+  sortByFields(first: Int, after: String): ProjectV2SortByFieldConnection!
+  verticalGroupByFields(first: Int, after: String): ProjectV2FieldConfigurationConnection!
+}
+
+type ProjectV2ViewConnection {
+  pageInfo: PageInfo!
+  nodes: [ProjectV2View]
+}
+
+type ProjectV2StatusUpdate implements Node {
+  id: ID!
+  body: String
+  status: ProjectV2StatusUpdateStatus
+  startDate: Date
+  targetDate: Date
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  creator: Actor
+}
+
+type ProjectV2StatusUpdateConnection {
+  pageInfo: PageInfo!
+  nodes: [ProjectV2StatusUpdate]
+}
+
+type DraftIssue implements Node {
+  id: ID!
+  title: String!
+  body: String
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  creator: Actor
+  assignees(first: Int, after: String): UserConnection!
+}
+
+union ProjectV2ItemContent = Issue | PullRequest | DraftIssue
+
+type ProjectV2ItemFieldTextValue {
+  text: String
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2ItemFieldNumberValue {
+  number: Int
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2ItemFieldDateValue {
+  date: Date
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2ItemFieldSingleSelectValue {
+  name: String
+  optionId: String
+  color: ProjectV2SingleSelectFieldOptionColor
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2ItemFieldIterationValue {
+  title: String
+  iterationId: String
+  startDate: Date
+  duration: Int
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2ItemFieldUserValue {
+  users(first: Int, after: String): UserConnection!
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2ItemFieldLabelValue {
+  labels(first: Int, after: String): LabelConnection!
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2ItemFieldMilestoneValue {
+  milestone: Milestone
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2ItemFieldRepositoryValue {
+  repository: Repository
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2ItemFieldPullRequestValue {
+  pullRequests(first: Int, after: String): PullRequestConnection!
+  field: ProjectV2FieldConfiguration!
+}
+
+type ProjectV2ItemFieldReviewerValue {
+  reviewers(first: Int, after: String): RequestedReviewerConnection!
+  field: ProjectV2FieldConfiguration!
+}
+
+type RequestedReviewerConnection {
+  pageInfo: PageInfo!
+  nodes: [RequestedReviewer]
+}
+
+union ProjectV2ItemFieldValue =
+  | ProjectV2ItemFieldTextValue
+  | ProjectV2ItemFieldNumberValue
+  | ProjectV2ItemFieldDateValue
+  | ProjectV2ItemFieldSingleSelectValue
+  | ProjectV2ItemFieldIterationValue
+  | ProjectV2ItemFieldUserValue
+  | ProjectV2ItemFieldLabelValue
+  | ProjectV2ItemFieldMilestoneValue
+  | ProjectV2ItemFieldRepositoryValue
+  | ProjectV2ItemFieldPullRequestValue
+  | ProjectV2ItemFieldReviewerValue
+
+type ProjectV2ItemFieldValueConnection {
+  pageInfo: PageInfo!
+  nodes: [ProjectV2ItemFieldValue]
+}
+
+type ProjectV2Item implements Node {
+  id: ID!
+  type: ProjectV2ItemType!
+  isArchived: Boolean!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  content: ProjectV2ItemContent
+  fieldValues(first: Int, after: String): ProjectV2ItemFieldValueConnection!
+  project: ProjectV2!
+}
+
+type ProjectV2ItemConnection {
+  pageInfo: PageInfo!
+  nodes: [ProjectV2Item]
+}
+
+type ProjectV2 implements Node {
+  id: ID!
+  number: Int!
+  title: String!
+  shortDescription: String
+  readme: String
+  public: Boolean!
+  closed: Boolean!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  url: URI!
+  owner: RepositoryOwner!
+  fields(first: Int, after: String): ProjectV2FieldConfigurationConnection!
+  views(first: Int, after: String): ProjectV2ViewConnection!
+  statusUpdates(first: Int, after: String): ProjectV2StatusUpdateConnection!
+  items(first: Int, after: String): ProjectV2ItemConnection!
+}
+
+type ProjectV2Connection {
+  pageInfo: PageInfo!
+  nodes: [ProjectV2]
+}
+
+type Query {
+  repository(owner: String!, name: String!): Repository
+  organization(login: String!): Organization
+  node(id: ID!): Node
+}

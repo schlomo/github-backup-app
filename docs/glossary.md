@@ -53,10 +53,17 @@ Never overwritten.
 
 ## Metadata dump
 
-The JSON metadata (issues, pull requests, comments, milestones, labels,
-hooks, releases) and release assets in a backup. Kept deliberately
-without a restore path, as preparation for a possible exit from GitHub
-(D9).
+The JSON metadata (organization Projects v2, issues, pull requests,
+discussions, comments, milestones, labels, hooks, releases), release
+assets, and mirrored user-attachments in a backup (`schema_version: 2`),
+described by `export-format.json`. Kept deliberately without a built-in
+restore CLI, as preparation for a possible exit from GitHub (D9, D16).
+
+## Export format (`export-format.json`)
+
+The machine-readable schema contract written at the backup root on every
+run, describing the directory layout, entity field lists, and
+cross-reference keys (`schema_version: 2`, D16).
 
 ## `status.json`
 
@@ -68,31 +75,32 @@ The machine-readable summary each run writes for monitoring. A clean
 An item a backup does not hold because GitHub will not serve it or an
 App permission is not approved. An **open gap** could still be
 fetched and is retried every run; a **permanent gap** has no source
-any more. Designed, not built (D12).
+any more (D12).
 
 ## Gap record
 
-The file in a backup that lists its gaps. A skipped item that is not
-in it is a bug. Designed, not built (D12,
+The `gaps.json` file in a backup (per account at `{owner}/gaps.json` and
+per repository at `{owner}/repositories/{repo}/gaps.json`) that lists its
+gaps. A skipped item that is not in it is a bug (D12,
 [design](design/gaps-and-status.md)).
 
 ## Degraded
 
 The `status.json` status of a run that otherwise succeeded and has
-at least one open gap. Permanent gaps alone leave a run `success`.
-`last_ok_at` in `status.json` is the last run that ended `success` or
-`degraded`; `last_success_at` only `success`. Designed, not built
-(D12).
+at least one open gap (exit code `0`). Permanent gaps alone leave a run
+`success`. `last_ok_at` in `status.json` is the last run that ended
+`success` or `degraded`; `last_success_at` only `success` (D12).
 
 ## Overview
 
-The short text a run prints last, built from `status.json` and the
-gap records; with `--quiet`, all it prints unless the run failed. Designed, not built (D12).
+The short text a run prints last to `stdout`, built from `status.json`
+and the covered gap records; with `--quiet`, all it prints unless the
+run failed (D12).
 
 ## Run log
 
 `last-run.log` in the backup root: the full log of the latest run,
-written whatever the run prints. Designed, not built (D12).
+written whatever the run prints once the run lock is held (D12).
 
 ## PR image
 

@@ -9,8 +9,8 @@ This project is a fork of [python-backup](https://github.com/josegonzalez/python
 ## What This Tool Does
 
 - **Git repositories** — bare mirrors of all branches, tags and pull-request heads; deleted or force-pushed refs are archived, never lost; fetch skipped when no ref changed on GitHub
-- **JSON metadata** — issues, pull requests, comments, milestones, labels, hooks, releases
-- **Organized storage** — `{output}/{owner}/repositories/{repo}/…` mirrors GitHub's structure
+- **Self-describing JSON export (`schema_version: 2`)** — organization Projects v2 (boards, views, custom fields, draft issues, status updates), enriched issues (assignees, sub-issues/parent, issue types, state reasons, reactions, project memberships), pull requests (reviews, reviewers, branch refs), discussions (categories, comments, replies, answers), milestones, labels, hooks, releases, and mirrored user-attachments, documented by `export-format.json` (see [docs/design/full-export-format.md](docs/design/full-export-format.md))
+- **Organized storage** — `{output}/{owner}/projects/…` and `{output}/{owner}/repositories/{repo}/…` mirror GitHub's structure
 - **GitHub App auth** — one app, many installations; no personal access tokens or SSH keys to rotate
 
 ## Key features
@@ -43,7 +43,7 @@ This project is a fork of [python-backup](https://github.com/josegonzalez/python
 | **Run monitoring** | None | `status.json` with `last_success_at` and skip statistics |
 | **Multi-installation App** | Single installation context | Auto-discovers all app installations |
 
-python-backup still has features this fork does not yet support like gists, starred repos, discussions, security advisories, user-attachments, more granular flags. Or will not support like `--prefer-ssh`.
+python-backup still has features this fork does not yet support like gists, starred repos, security advisories, and more granular flags. Or will not support like `--prefer-ssh`.
 
 ### Observed performance
 
@@ -193,6 +193,7 @@ NOTE: You can choose between *Public* and *Private* GitHub Apps. *Public* GitHub
 
 **Repository permissions** (Read access):
 - Contents
+- Discussions
 - Issues
 - Metadata
 - Pull requests
@@ -200,6 +201,15 @@ NOTE: You can choose between *Public* and *Private* GitHub Apps. *Public* GitHub
 
 **Organization permissions** (Read access):
 - Members
+- Projects (`organization_projects: read` — required for Projects v2)
+
+### Upgrading Permissions on an Existing GitHub App
+
+Do **not** re-run `github-backup-create-app` to add scopes — GitHub's App Manifest flow always creates a brand-new App. Instead:
+
+1. **Update the App:** open your App's permissions page (`https://github.com/settings/apps/<app-slug>/permissions`, or `/organizations/<org>/settings/apps/<app-slug>/permissions` for an org-owned App) and set **Discussions: Read** and **Organization Projects: Read**.
+2. **Approve on every installation:** GitHub does not grant new scopes automatically; each account/org owner must open their installation page and click **Review request → Accept new permissions**.
+3. **Soft migration while rolling out:** running `--dry-run` or `--all` automatically detects which step is pending and prints clickable deep links for both the App permissions page and each unapproved installation. Any missing permission is recorded as an **open gap** in `gaps.json` and ends the run with status `degraded` (exit code `0`) so nightly backups keep running without pretending they are complete. Once approved, unchanged items backfill their missing parts automatically on the next run.
 
 ### Installation
 
@@ -216,8 +226,13 @@ Key options:
 - `--app-id`: Your GitHub App ID
 - `--private-key`: Path to your GitHub App private key file
 - `--output-directory`: Where to store the backup
-- `--all`: Include nearly everything in backup
-- `--dry-run`: Show what would be backed up without doing it
+- `--all`: Include everything in backup (repositories, wikis, issues, PRs, milestones, labels, hooks, releases, assets, organization Projects v2, discussions, and user-attachments)
+- `--projects`: Include organization Projects v2 (boards, views, fields, items, draft issues, status updates)
+- `--discussions`: Include repository discussions (categories, comments, replies, answers)
+- `--attachments`: Mirror GitHub user-attachments referenced in issue, PR, and discussion bodies/comments
+- `--max-attachment-mb`: Per-file size cap in MB for mirrored user-attachments (default: `50`; `0` disables the cap; oversize files are recorded as open gaps)
+- `--quiet`: Suppress stderr logs and print only the concise end-of-run overview on `stdout` (failed runs also print `last-run.log`)
+- `--dry-run`: Show what would be backed up (and any missing permissions with clickable deep links) without doing it
 
 ## Output Structure
 
@@ -226,25 +241,37 @@ Backups are organized as follows:
 ```
 backup/
 ├── status.json                      # Run status for monitoring (see below)
+├── last-run.log                     # Full log of the latest run (overwritten once lock is held)
+├── export-format.json               # Self-describing schema_version 2 contract
 ├── organization1/
+│   ├── gaps.json                    # Account-level gap record (e.g. unapproved org Projects v2)
+│   ├── projects/                    # Organization Projects v2 JSON files
+│   │   └── 1.json
 │   └── repositories/
 │       ├── repo1/
 │       │   ├── repo.json            # Repository metadata (also drives incremental skip)
+│       │   ├── gaps.json            # Repository-level gap record (permissions, attachments, LFS)
 │       │   ├── repository/          # Bare git mirror (see "Git repositories")
 │       │   ├── wiki/                # Bare git mirror of the wiki (if any)
-│       │   ├── issues/              # JSON files
-│       │   ├── pulls/               # JSON files
-│       │   └── milestones/          # JSON files
+│       │   ├── issues/              # Enriched issue JSON files (schema_version: 2)
+│       │   ├── pulls/               # Enriched PR JSON files (schema_version: 2)
+│       │   ├── discussions/         # Discussion JSON files (schema_version: 2)
+│       │   ├── milestones/          # Milestone JSON files (schema_version: 2)
+│       │   ├── labels/              # labels.json
+│       │   ├── hooks/               # hooks.json
+│       │   └── attachments/         # Mirrored user-attachments + index.json
 │       └── repo2/
 └── organization2/
     └── repositories/
 ```
 
-### Monitoring (`status.json`)
+### Monitoring (`status.json`, `last-run.log`, and overview)
 
 At the end of every run, a `status.json` file is written (atomically) to the
-root of the output directory so you can monitor backups from cron/CI/NAS. It
-always contains at least a `status` and a `finished_at` field:
+root of the output directory, the full run log is written to `last-run.log`,
+and a concise **overview** is printed to `stdout` (suitable for cron/NAS mail
+with `--quiet`). `status.json` always contains at least `status` and
+`finished_at`:
 
 ```json
 {
@@ -253,6 +280,7 @@ always contains at least a `status` and a `finished_at` field:
   "finished_at": "2026-06-30T08:49:58.755971+00:00",
   "duration_seconds": 288.756,
   "last_success_at": "2026-06-30T08:49:58.755971+00:00",
+  "last_ok_at": "2026-06-30T08:49:58.755971+00:00",
   "tool": "github-backup-app",
   "url": "https://github.com/schlomo/github-backup-app",
   "version": "0.3.0",
@@ -268,8 +296,12 @@ always contains at least a `status` and a `finished_at` field:
     "pulls_skipped_unchanged": 1661,
     "milestones_skipped_unchanged": 24,
     "git_refs_archived": 3,
+    "attachment_bytes_added": 0,
+    "open_gaps": 0,
+    "open_gaps_new": 0,
+    "permanent_gaps": 0,
+    "permanent_gaps_new": 0,
     "recovered_repositories": [],
-    "lfs_warnings": [],
     "failed_repositories": []
   }
 }
@@ -277,20 +309,27 @@ always contains at least a `status` and a `finished_at` field:
 
 The `status` field is one of:
 
-- `success` — all repositories backed up successfully (exit code `0`)
+- `success` — all repositories backed up with zero open gaps (permanent gaps
+  alone still end `success` and are counted in `summary.permanent_gaps` and the
+  overview; exit code `0`)
+- `degraded` — the run completed without repository failures, but at least one
+  **open gap** exists (for example an unapproved permission, a `403` refused
+  attachment, an unproved `404` attachment, or an oversize attachment); open
+  gaps are retried every run (exit code `0`)
 - `partial` — the run completed but some repositories failed; see
   `summary.failed_repositories` (exit code `2`)
-- `failed` — the run aborted with a fatal error; see the `error` field
-  (exit code `1`)
+- `failed` — the run aborted with a fatal error; see the `error` field and
+  `last-run.log` (which is also printed to `stdout` under `--quiet`; exit code
+  `1`)
 - `interrupted` — the run was stopped with Ctrl-C; partial progress was saved
   (exit code `130`)
 
-**Recommended monitoring:** alert when `last_success_at` is older than your
-backup interval allows (e.g. > 48h). This field carries forward across failed
-runs, so it stays accurate even if the tool has been failing for a long time —
-catching exactly the kind of silent, long-running breakage that a simple
-"did it run?" check would miss. The non-zero exit codes above also let cron/CI
-detect failures directly.
+**Recommended monitoring:** alert when `last_ok_at` is older than your backup
+interval (hard outage) or when `last_success_at` lags behind `last_ok_at`
+(open gaps need attention, such as approving a new permission). Both timestamps
+carry forward across failed runs, and non-zero exit codes let cron/CI detect
+hard failures directly. See [docs/design/gaps-and-status.md](docs/design/gaps-and-status.md)
+for full details.
 
 ### Git repositories
 
@@ -412,9 +451,10 @@ recognise the mirrors and silently stops backing up git content.
 something, and on later runs until it has succeeded once; it covers all refs
 including the archive, and LFS objects are never pruned. Wikis are fetched
 without LFS. An LFS download that fails (e.g. objects GitHub no longer has)
-does not fail the repository: it is listed under `lfs_warnings` in
-`status.json`. git-lfs does not honour the reset of an `extraHeader` inherited
-from your global git config; do not configure one for the GitHub host.
+does not fail the repository: it is recorded as a permanent gap in the
+repository's `gaps.json` and counted in `status.json` and the overview. git-lfs
+does not honour the reset of an `extraHeader` inherited from your global git
+config; do not configure one for the GitHub host.
 
 ### Incremental backups
 
