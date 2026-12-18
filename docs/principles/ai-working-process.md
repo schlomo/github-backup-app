@@ -267,6 +267,12 @@ reviewer never fixes them itself.
   because a human reviews through the description, not the code. It
   does not re-check what a green gate proves, so its brief names the
   gates that are green.
+- The session that ran a review posts its findings, and each delta
+  review's, as a comment on the MR/PR (on GitHub:
+  `gh pr comment <n> --body-file <file>`), and a description that
+  says the change was reviewed links them. A session that cannot post
+  hands the text to a human to post. Without the link the change is
+  UNREVIEWED (D15).
 - Each finding is a **BLOCKER** (must be fixed before the change is
   ready: broken behavior, a violated guardrail or hard standard, a
   false claim, a security regression, a doc left stale), a
