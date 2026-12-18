@@ -23,10 +23,16 @@ unchanged and outside this design.
 | Network error, GitHub `5xx`, a rate limit (the `403` and `429` forms included), a `401` that survives a token refresh, a local error, a bug | failure, as before | next run | `partial` or `failed` |
 | An App permission not approved; a `403` that is not a rate limit; a `404`/`410` without proof (below); a file over the size cap | open gap | every run | `degraded` |
 | The source no longer exists | permanent gap | only with `--force-full` | `success` |
-| It never existed, or no GitHub App can read it (a repository without discussions, a user account's Projects) | not a gap: a limit named in the export's description | no | unchanged |
+| It never existed, no GitHub App can read it, or it was deleted before the backup ever held it (a repository without discussions, a user account's Projects, a discussion that is listed and gone when fetched) | not a gap: nothing to record; a standing limit is named in the README | no | unchanged |
 
-Nothing else may be skipped. An item that is skipped and is neither
-in the gap record nor a named limit is a bug.
+Within this scope nothing else may be skipped: an item that is
+skipped and is neither in the gap record nor a named limit is a bug.
+
+A rate limit is what the request code on `main` already treats as
+one (`x-ratelimit-remaining` at zero), plus a `429` and a `403` that
+carries `retry-after`; each waits or fails, as today. A `401` gets
+the one token refresh `main` already does, and fails after it. Only
+a `403` that is none of these is an open gap.
 
 ### When a gap is permanent
 
@@ -93,23 +99,45 @@ with the links to approve it. That holds for `--all` and for an
 explicit flag alike; there is no strict mode. After the approval the
 next run fetches the data and removes the gap.
 
-For that to work, each item file lists the parts of it that were
-fetched, and a part that was not fetched is `null`, never an empty
-list. The incremental skip treats a file as current only when every
-part this run asks for is in that list.
+For that to work, each item file carries a list of the parts of it
+that were fetched (the Project memberships of an issue are one
+part). The incremental skip treats a file as current only when every
+part this run asks for is in that list. The fields of a part that
+was not fetched are `null`, never an empty list, so a reader cannot
+take "not asked" for "none".
+
+Cost: an item file written before this exists has no such list, so
+the first run after the upgrade fetches every issue and pull request
+again, once. That run takes longer and may wait on the rate limit;
+the operator pays in run time, nothing else.
 
 ### What a run prints and logs
 
-Every run writes its full log to `last-run.log` in the backup root,
-next to `status.json`, whatever it prints. The file is overwritten by
+Every run writes its run log, the full log, to `last-run.log` in the
+backup root, next to `status.json`, whatever it prints. The file is overwritten by
 each run, and only by the run that holds the lock; `--dry-run` writes
 none. Output options change what is printed, never what is logged.
 
 Every run ends by printing the overview: a short text built from
 `status.json` and the gap records, so it cannot disagree with them.
-With `--quiet` the overview is all a run prints; this replaces
-`--quiet`'s earlier meaning, warnings only. The maintainer's NAS
-mails each run's output, so the overview is what a person reads.
+With `--quiet` the overview is all a run prints. This replaces
+`--quiet`'s earlier meaning, warnings only: a user of `-q` no longer
+sees each warning printed, only their count in the overview. The
+maintainer's NAS mails each run's output, so its task passes
+`--quiet` to get the short mail.
+
+- **Level.** The run log is written at `INFO`, or at the level
+  `--log-level` names when that is more verbose. `--log-level` also
+  sets what is printed without `--quiet`; with `--quiet` it changes
+  only the run log.
+- **Streams.** The overview goes to standard output; log lines stay
+  on standard error, as today.
+- **Before the lock.** Lines logged before the run holds the lock are
+  kept in memory and written to the run log first.
+- **No overview and no run log,** only the error that `main` prints
+  today: another run holds the lock (exit code 3, which must not
+  touch that run's files), an error before the backup root is known,
+  and `--dry-run`, which prints its plan.
 
 ```
 github-backup-app 0.5.0: DEGRADED
@@ -134,8 +162,12 @@ Status:   /backup/status.json
   number of lines, with "and N more" and the gap record's path.
 - Permanent gaps are a count, and are listed only in the run that
   first records them.
-- A run that fails as a whole still prints the overview: `FAILED`,
-  the error and the log's path.
+- Warnings are a count, with the run log's path.
+- A run that ends `failed` (it aborted or crashed, the unhandled
+  error included) is never short: it prints the overview with
+  `FAILED` and the error, and under `--quiet` the run log after it,
+  so the mail carries everything. A process that is killed outright
+  prints nothing more; its exit code and `last-run.log` remain.
 
 ### Which attachments are fetched (D13)
 
@@ -175,7 +207,7 @@ forgotten.
 - **Rejected: rechecking permanent gaps on a schedule.**
   `--force-full` is the recheck.
 - **Rejected: a log file only on request.** A short output without
-  the full log kept somewhere loses what is needed when a run fails.
+  the run log kept somewhere loses what is needed when a run fails.
 - **Rejected: keeping older run logs.** The overview carries the
   failure; a snapshot of the backup directory keeps the rest.
 

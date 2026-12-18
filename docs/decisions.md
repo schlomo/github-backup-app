@@ -163,7 +163,8 @@ architect's reading.
 
 ## D9: Only git repositories are restorable; metadata is a dump (2026-11-16)
 
-- **Status:** in force
+- **Status:** in force; changed in part by D12 (what a clean
+  `status.json` is)
 - **Context:** the maintainer: "I only tested git push, everything else
   is only a dump on purpose as a preparation for a potential exit
   strategy."
@@ -231,7 +232,7 @@ architect's reading.
   refused, a "not found" not yet confirmed) ends the run with the new
   status `degraded`, exit code 0, and is retried every run. A
   permanent gap (the source no longer exists) leaves the run `success`
-  and is counted in every run's result. Designed, not built. Changes
+  and is counted in every run's overview. Designed, not built. Changes
   D9 in part: a clean `status.json` is one with status `success`;
   `degraded` is not clean. The architect's reading, agreed in the
   session unless the design doc says open: network errors, server
@@ -241,7 +242,12 @@ architect's reading.
   object is a permanent gap; `last_success_at` moves only on
   `success` and a second timestamp moves on `success` and `degraded`;
   a missing permission is always a gap, with no strict mode;
-  `--quiet` becomes the compact output, the overview alone.
+  `--quiet` becomes the compact output, the overview alone, and no
+  longer prints each warning. Signed off by the maintainer ("yes to
+  all five"): what never existed or no App can read is not a gap; a
+  file over the size cap is an open gap; wiki, hooks and release-asset
+  errors stay as they are, outside this model; status counts only
+  the repositories and accounts a run covered.
 - **Consequences:** `success` means everything that still exists was
   backed up, not that nothing is missing. Accepted by the maintainer:
   a wrongly classified "not found" is reported `success` and retried
