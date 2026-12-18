@@ -6,8 +6,13 @@ and every principle change gets one too (see "Changing a principle" in
 [principles/ai-working-process.md](principles/ai-working-process.md)).
 Append-only: an entry is written after a human's yes, in the same
 change as what it records. Entries are numbered D1, D2, … in order and
-dated. An entry is never deleted: a superseded one stays, marked with
-the entry that superseded it.
+dated. A number is provisional until its entry is on the trunk: a
+branch that merges the trunk in and finds the number taken renumbers
+its entries and every reference in its files, and a commit message or
+posted comment cites an unmerged entry by its title, not its number
+(D15). An
+entry is never deleted: a superseded one stays, marked with the entry
+that superseded it.
 
 A deliberate omission (something left out of the system or the docs
 on purpose) is a decision too: its entry gives the reason, so a later
@@ -158,7 +163,8 @@ architect's reading.
 
 ## D9: Only git repositories are restorable; metadata is a dump (2026-11-16)
 
-- **Status:** in force
+- **Status:** superseded in part by D12 (what a clean `status.json`
+  is)
 - **Context:** the maintainer: "I only tested git push, everything else
   is only a dump on purpose as a preparation for a potential exit
   strategy."
@@ -202,3 +208,109 @@ architect's reading.
   maintainer's merge stays the last check before `:latest`.
 - **Evidence:** `AGENTS.md` Guardrails,
   `docs/principles/ai-working-process.md`.
+
+## D12: Gaps are recorded: open ones degrade, permanent ones don't (principle change) (2026-12-18)
+
+- **Status:** in force
+- **Context:** the maintainer: "the deleted screenshot won't come back
+  so we must recognize that situation and record it as a gap in the
+  backup data that cannot be fixed, which in turn yields a success
+  state because we did what can technically been done"; "we have to
+  differenciate between access and network errors and "doesn't exist"
+  errors, which are more final"; "the backup needs to keep a record of
+  failed content"; "the tool should make honest monitoring simple";
+  "a much more compact output option that leaves the full log in a
+  file and writes only a very brief overview to stdout. That should
+  then include the actionable gaps like permission upgrades"; "I'd
+  prefer the full log always be written to the backup root ... the
+  --quiet, --compact or whatever output controls are just that
+  without information loss".
+- **Decision:** "Fail early and loudly" gains one exception: an item
+  GitHub will not serve, or data behind an App permission not yet
+  approved, may be skipped only when it is written to a gap record
+  kept in the backup. An open gap (permission not approved, access
+  refused, a "not found" not yet confirmed) ends the run with the new
+  status `degraded`, exit code 0, and is retried every run. A
+  permanent gap (the source no longer exists) leaves the run `success`
+  and is counted in every run's overview. Every run writes its run
+  log to the backup root whatever it prints, and a failed run, any
+  exception reaching the top of the program included, prints it.
+  Designed, not built. Replaces D9 in part: a clean `status.json` is
+  one with status `success`; `degraded` is not clean. The architect's reading, agreed in the
+  session unless the design doc says open: network errors, server
+  errors and rate limits stay failures while a refused access is an
+  open gap; exit code 0 for `degraded`; a "not found" is permanent
+  only with proof that the token can fetch attachments; a missing LFS
+  object is a permanent gap; `last_success_at` moves only on
+  `success` and a second timestamp moves on `success` and `degraded`;
+  a missing permission is always a gap, with no strict mode;
+  `--quiet` becomes the compact output, the overview alone unless
+  the run failed, and no longer prints each warning. Signed off by the maintainer ("yes to
+  all five"): what never existed or no App can read is not a gap;
+  the proof is asking again for an attachment the backup holds; a
+  file over the size cap is an open gap; wiki, hooks and release-asset
+  errors stay as they are, outside this model; status counts only
+  the repositories and accounts a run covered.
+- **Consequences:** `success` means everything that still exists was
+  backed up, not that nothing is missing. Accepted by the maintainer:
+  a wrongly classified "not found" is reported `success` and retried
+  only with `--force-full`. Monitors must learn the new status.
+- **Evidence:** `docs/principles/engineering.md`,
+  `docs/design/gaps-and-status.md`; the review of PR 16,
+  <https://github.com/schlomo/github-backup-app/pull/16#issuecomment-7832373252>.
+
+## D13: A backup holds only its repositories' own content (2026-12-18)
+
+- **Status:** in force
+- **Context:** the maintainer: "this is a backup tool, not a crawler.
+  So (rule!) we always only store the actual content of our repos,
+  nothing else and especially nothing external"; "uploads embedded in
+  our items count as ours, unless you can find a way to filter them".
+- **Decision:** the backup stores only content that belongs to the
+  repositories it backs up; a link to anything else is kept as a link
+  and never followed. A GitHub upload embedded in a backed-up issue,
+  pull request or discussion counts as that repository's content.
+  Designed, not built. The architect's reading: the Projects of a
+  backed-up account are its own content too; only exact GitHub upload
+  links are fetched, each stored once, with one size cap per file; an
+  upload link that names another repository stays a link.
+- **Consequences:** an upload pasted from elsewhere is stored too,
+  because its link does not say where it was uploaded; a way to
+  filter those replaces that part. Extends D6: backups will hold
+  uploaded files.
+- **Evidence:** the review of PR 16 (link in D12).
+
+## D14: Fewer pull requests with bigger feature drops; `--all` means everything (2026-12-18)
+
+- **Status:** in force
+- **Context:** the maintainer: "I'd rather have less PRs with bigger
+  feature drops"; "people using latest do so willingly and --all
+  should mean that."
+- **Decision:** related features ship together in one pull request,
+  and a new feature joins `--all` in the release that adds it, with no
+  opt-in period. Replaces the backlog's "each numbered step is its own
+  PR". The architect's reading: refactors still do not share a pull
+  request with behaviour changes.
+- **Consequences:** a rollback reverts a whole drop, and `:latest`
+  users get new features unattended (D2). The architect's reading: a
+  drop is therefore tried in a real run of its PR image before the
+  merge, a live action that needs the maintainer's go-ahead.
+- **Evidence:** this session; `backlog.md` and `docs/architecture.md`
+  still to be aligned by an architect session.
+
+## D15: A claimed review links its findings; decision numbers are provisional until merged (principle change) (2026-12-18)
+
+- **Status:** in force
+- **Context:** PR 16's description said "adversarial review and delta
+  reviews completed" with no review recorded anywhere. The maintainer,
+  asked whether to add the rule: "yes, go ahead with that order and
+  both rule edits".
+- **Decision:** "Every change gets an adversarial review" gains: a
+  review's findings are posted on the MR/PR by the session that ran
+  it, and a description that claims a review links them; without the
+  link the change is UNREVIEWED. The second rule edit is in this
+  file's header: a decision number is provisional until its entry is
+  on the trunk.
+- **Consequences:** a review done in a session and never posted does
+  not count; posting it is one comment.
+- **Evidence:** `docs/principles/ai-working-process.md`, `AGENTS.md`.
