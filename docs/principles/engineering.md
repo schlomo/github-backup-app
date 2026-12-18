@@ -24,7 +24,7 @@ serve, or data behind an App permission not yet approved, may be
 skipped, but only when it is written to the backup's gap record. An
 open gap, one that could still be fetched, ends the run `degraded`; a
 permanent gap, one whose source no longer exists, leaves it `success`
-and is named in the run's summary. Everything else still fails
+and is counted in the run's result. Everything else still fails
 (designed, not built yet).
 
 ## Trust the PATH

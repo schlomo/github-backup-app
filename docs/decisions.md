@@ -6,9 +6,11 @@ and every principle change gets one too (see "Changing a principle" in
 [principles/ai-working-process.md](principles/ai-working-process.md)).
 Append-only: an entry is written after a human's yes, in the same
 change as what it records. Entries are numbered D1, D2, … in order and
-dated. A number is taken at merge: a branch uses the next free number
-on the trunk when it merges the trunk in, and renumbers its entries,
-and every reference to them, when another entry landed first. An
+dated. A number is provisional until its entry is on the trunk: a
+branch that merges the trunk in and finds the number taken renumbers
+its entries and every reference in its files, and a commit message or
+posted comment cites an unmerged entry by its title, not its number
+(D15). An
 entry is never deleted: a superseded one stays, marked with the entry
 that superseded it.
 
@@ -208,7 +210,7 @@ architect's reading.
 
 ## D12: Gaps are recorded: open ones degrade, permanent ones don't (principle change) (2026-12-18)
 
-- **Status:** in force; designed, not built
+- **Status:** in force
 - **Context:** the maintainer: "the deleted screenshot won't come back
   so we must recognize that situation and record it as a gap in the
   backup data that cannot be fixed, which in turn yields a success
@@ -224,10 +226,13 @@ architect's reading.
   refused, a "not found" not yet confirmed) ends the run with the new
   status `degraded`, exit code 0, and is retried every run. A
   permanent gap (the source no longer exists) leaves the run `success`
-  and is named in every run's summary. Network errors, server errors
-  and rate limits stay failures. The architect's reading, agreed in
-  the session: a "not found" is permanent only when the same
-  repository has an attachment the token did fetch; a missing LFS
+  and is counted in every run's result. Designed, not built. Changes
+  D9 in part: a clean `status.json` is one with status `success`;
+  `degraded` is not clean. The architect's reading, agreed in the
+  session unless the design doc says open: network errors, server
+  errors and rate limits stay failures while a refused access is an
+  open gap; exit code 0 for `degraded`; a "not found" is permanent
+  only with proof that the token can fetch attachments; a missing LFS
   object is a permanent gap; `last_success_at` moves only on
   `success` and a second timestamp moves on `success` and `degraded`;
   a missing permission is always a gap, with no strict mode; the
@@ -242,7 +247,7 @@ architect's reading.
 
 ## D13: A backup holds only its repositories' own content (2026-12-18)
 
-- **Status:** in force; designed, not built
+- **Status:** in force
 - **Context:** the maintainer: "this is a backup tool, not a crawler.
   So (rule!) we always only store the actual content of our repos,
   nothing else and especially nothing external"; "uploads embedded in
@@ -250,13 +255,14 @@ architect's reading.
 - **Decision:** the backup stores only content that belongs to the
   repositories it backs up; a link to anything else is kept as a link
   and never followed. A GitHub upload embedded in a backed-up issue,
-  pull request or discussion counts as that repository's content. The
-  architect's reading: only exact GitHub upload links are fetched,
-  each stored once, with one size cap per file; an upload link that
-  names another repository stays a link.
+  pull request or discussion counts as that repository's content.
+  Designed, not built. The architect's reading: the Projects of a
+  backed-up account are its own content too; only exact GitHub upload
+  links are fetched, each stored once, with one size cap per file; an
+  upload link that names another repository stays a link.
 - **Consequences:** an upload pasted from elsewhere is stored too,
   because its link does not say where it was uploaded; a way to
-  filter those replaces that part. Extends D6: backups now hold
+  filter those replaces that part. Extends D6: backups will hold
   uploaded files.
 - **Evidence:** the review of PR 16 (link in D12).
 
@@ -272,12 +278,13 @@ architect's reading.
   PR". The architect's reading: refactors still do not share a pull
   request with behaviour changes.
 - **Consequences:** a rollback reverts a whole drop, and `:latest`
-  users get new features unattended (D2), so a drop is proven by a
-  real run of its PR image before the merge.
+  users get new features unattended (D2). The architect's reading: a
+  drop is therefore tried in a real run of its PR image before the
+  merge, a live action that needs the maintainer's go-ahead.
 - **Evidence:** this session; `backlog.md` and `docs/architecture.md`
   still to be aligned by an architect session.
 
-## D15: A claimed review links its findings (principle change) (2026-12-18)
+## D15: A claimed review links its findings; decision numbers are provisional until merged (principle change) (2026-12-18)
 
 - **Status:** in force
 - **Context:** PR 16's description said "adversarial review and delta
@@ -285,10 +292,11 @@ architect's reading.
   asked whether to add the rule: "yes, go ahead with that order and
   both rule edits".
 - **Decision:** "Every change gets an adversarial review" gains: a
-  review posts its findings on the MR/PR, and a description that
-  claims a review links them; without the link the change is
-  UNREVIEWED. The second rule edit, decision numbers are taken at
-  merge, is in this file's header.
+  review's findings are posted on the MR/PR by the session that ran
+  it, and a description that claims a review links them; without the
+  link the change is UNREVIEWED. The second rule edit is in this
+  file's header: a decision number is provisional until its entry is
+  on the trunk.
 - **Consequences:** a review done in a session and never posted does
   not count; posting it is one comment.
 - **Evidence:** `docs/principles/ai-working-process.md`, `AGENTS.md`.
